@@ -20,7 +20,6 @@
 #include "cohere-transcribe/recognizer.h"
 #include "compare.h"
 #include "dumps.h"
-#include "ggml-cpu.h"
 #include "weight-types.h"
 
 using namespace cohere_transcribe;
@@ -68,7 +67,7 @@ int main(int argc, char ** argv) {
             Recognizer recognizer(args[1], backend);
             const ModelFile & model = recognizer.model();
             const ggml_type type = model.tensor("align.ctc.weight")->type;
-            const bool exact = model.tensor("enc.blk.0.attn_q.weight")->type == GGML_TYPE_F32 && ggml_backend_is_cpu(backend);
+            const bool exact = model.tensor("enc.blk.0.attn_q.weight")->type == GGML_TYPE_F32 && is_cpu_backend(backend);
             // The heads on the dumps' blocks land 109.8 dB or more from transformers' on the CPU in F32, 62.2 dB or more
             // with F16 weights on the CPU and on Metal, and the CTC head of Q8_0 41.8 dB or more, on both models' dumps
             // (2026-12-08). On Metal, one word of the nano model's ja-auto dump ends a CTC frame (0.08 s) away from the

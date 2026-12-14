@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -14,7 +15,6 @@
 
 #include "cpu-quota.h"
 #include "error.h"
-#include "ggml-cpu.h"
 #include "log.h"
 
 #ifdef _WIN32
@@ -25,6 +25,9 @@
 #else
 #include <fstream>
 #include <sstream>
+#endif
+#if defined(GGML_BACKEND_DL) && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <dlfcn.h>
 #endif
 #ifdef __linux__
 #include <sched.h>
@@ -87,12 +90,53 @@ std::set<int> allowed_cpus() {
 }
 #endif
 
+#ifdef GGML_BACKEND_DL
+/**
+ * The folder that holds this binary, `speech` or `libspeech`, as UTF-8, so that dynamically loaded ggml backends are
+ * found beside the library even when another program loads it from a different folder.
+ */
+std::string module_directory() {
+#if defined(_WIN32)
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&start_ggml), &module)) {
+        return {};
+    }
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD len = GetModuleFileNameW(module, path.data(), (DWORD) path.size());
+        if (len == 0) return {};
+        if (len < path.size()) {
+            path.resize(len);
+            break;
+        }
+        path.resize(path.size() * 2);
+    }
+    const std::filesystem::path dir = std::filesystem::path(path).parent_path();
+    return dir.empty() ? std::string() : dir.u8string();
+#elif !defined(__EMSCRIPTEN__)
+    Dl_info info{};
+    if (!dladdr(reinterpret_cast<const void *>(&start_ggml), &info) || !info.dli_fname) return {};
+    const std::filesystem::path dir = std::filesystem::path(info.dli_fname).parent_path();
+    return dir.empty() ? std::string() : dir.u8string();
+#else
+    return {};
+#endif
+}
+#endif
+
 }  // namespace
 
 void start_ggml() {
     route_ggml_log();
     static std::once_flag once;
-    std::call_once(once, [] { ggml_backend_dev_count(); });
+    std::call_once(once, [] {
+#ifdef GGML_BACKEND_DL
+        const std::string dir = module_directory();
+        ggml_backend_load_all_from_path(dir.empty() ? nullptr : dir.c_str());
+#endif
+        ggml_backend_dev_count();
+    });
 }
 
 const std::vector<ggml_backend_dev_t> & devices() {
@@ -137,7 +181,15 @@ ggml_backend_dev_t find_device(const std::string & name) {
 ggml_backend_t start_device(ggml_backend_dev_t device, int threads) {
     ggml_backend_t backend = ggml_backend_dev_init(device, nullptr);
     if (!backend) throw Error(Fault::Device, std::string("cannot start the device ") + ggml_backend_dev_name(device), "device");
-    if (ggml_backend_is_cpu(backend)) ggml_backend_cpu_set_n_threads(backend, threads);
+    if (is_cpu_backend(backend)) {
+        auto set_n_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
+            ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
+        if (!set_n_threads) {
+            ggml_backend_free(backend);
+            throw Error(Fault::Device, "the CPU backend offers no thread count setting", "device");
+        }
+        set_n_threads(backend, threads);
+    }
     return backend;
 }
 
@@ -229,4 +281,42 @@ std::string device_kind(ggml_backend_t backend) {
         case GGML_BACKEND_DEVICE_TYPE_IGPU: return "igpu";
         default: throw std::logic_error(std::string("the device ") + ggml_backend_name(backend) + " is of a kind a voice file cannot name");
     }
+}
+
+bool is_cpu_backend(ggml_backend_t backend) {
+    return ggml_backend_dev_type(ggml_backend_get_device(backend)) == GGML_BACKEND_DEVICE_TYPE_CPU;
+}
+
+CpuThreadpool::CpuThreadpool(ggml_backend_t backend, int threads, const std::string & purpose) {
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
+    using NewFn = ggml_threadpool_t (*)(struct ggml_threadpool_params *);
+    using FreeFn = void (*)(ggml_threadpool_t);
+    using SetFn = void (*)(ggml_backend_t, ggml_threadpool_t);
+    auto create = reinterpret_cast<NewFn>(ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new"));
+    auto destroy = reinterpret_cast<FreeFn>(ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free"));
+    auto attach = reinterpret_cast<SetFn>(ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool"));
+    if (!create || !destroy || !attach) {
+        throw Error(Fault::Device, "the CPU backend offers no thread pool for " + purpose, "device");
+    }
+    ggml_threadpool_params params = ggml_threadpool_params_default(threads);
+    pool_ = create(&params);
+    if (!pool_) throw Error(Fault::OutOfMemory, "cannot start the CPU's threads for " + purpose);
+    free_ = destroy;
+    attach(backend, pool_);
+}
+
+CpuThreadpool::~CpuThreadpool() {
+    if (pool_ && free_) free_(pool_);
+}
+
+CpuThreadpool::CpuThreadpool(CpuThreadpool && other) noexcept
+    : pool_(std::exchange(other.pool_, nullptr)), free_(std::exchange(other.free_, nullptr)) {}
+
+CpuThreadpool & CpuThreadpool::operator=(CpuThreadpool && other) noexcept {
+    if (this != &other) {
+        if (pool_ && free_) free_(pool_);
+        pool_ = std::exchange(other.pool_, nullptr);
+        free_ = std::exchange(other.free_, nullptr);
+    }
+    return *this;
 }

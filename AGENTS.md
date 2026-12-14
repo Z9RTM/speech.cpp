@@ -3,7 +3,7 @@
 ## Project
 
 - speech.cpp runs speech models in C++ on [ggml](https://github.com/ggml-org/ggml).
-- It runs on macOS arm64 with Metal, Windows x64 with Vulkan, Linux x64 with Vulkan or the CPU alone, and in browsers
+- It runs on macOS arm64 with Metal, Windows x64 with Vulkan or the CPU alone, Linux x64 with Vulkan or the CPU alone, and in browsers
   as WebAssembly.
 - It is a library with one C API, `include/speech.h`, for any program that speaks text, recognizes speech or detects
   it: ASIST's worker, other tools, bindings and other people's applications.
@@ -185,8 +185,10 @@ What goes here and what goes to speech-bench:
   - miniaudio's, in `vendor/miniaudio/`, for the microphone of `speech asr --live` and the microphone and audio output
     of `speech talk --live`. It loads the system's audio library only when a device opens.
 - The library and `libspeech` never include either header.
-- `speech` has the library and ggml linked in statically. A release is one executable beside the shared library
-  `libspeech`, which exports the C API and nothing else, for bindings and other programs.
+- `speech` has the library linked in statically. A release is one executable beside the shared library `libspeech`,
+  which exports the C API and nothing else, for bindings and other programs. On macOS and Linux, ggml is linked in
+  statically; on Windows, `ggml.dll`, `ggml-base.dll`, `ggml-vulkan.dll` and the `ggml-cpu-*.dll` backends sit beside
+  `speech.exe` and `speech.dll`.
 
 ### The ggml fork
 
@@ -251,14 +253,16 @@ What goes here and what goes to speech-bench:
 
 - On Windows, `speech` reads its command line as UTF-8, sets stdin and stdout to binary, and defines `NOMINMAX` before
   `windows.h`.
-- A path is a UTF-8 string from the command line to the file. A C stream opens it with `ggml_fopen()`, and a C++ stream
+- A path is a UTF-8 string from the command line to the file. A C stream opens it with `open_file()` (`src/common/utf8.h`), and a C++ stream
   through `std::filesystem::u8path()`. On Windows, `fopen()` and a stream opened on a `std::string` read the path in
-  the ANSI code page, so a path with any character outside ASCII is not found.
+  the ANSI code page, so a path with any character outside ASCII is not found, and `ggml_fopen()` opens in ggml's own
+  C runtime when ggml is a shared library.
 - A Linux release runs on glibc 2.34 and needs no shared library but glibc's and, in the Vulkan build,
   `libvulkan.so.1`. CI fails a build that needs more. It is built on the oldest Ubuntu GitHub hosts, with libstdc++
   linked in and ggml's OpenMP off.
-- A Windows release needs no DLL but Windows' own and `vulkan-1.dll`. CI fails a build that needs more. It is built
-  with the C runtime linked in and ggml's OpenMP off.
+- A Windows release needs no DLL outside its archive and Windows' own, except `vulkan-1.dll` on `ggml-vulkan.dll`
+  alone, so `speech.exe` starts without a Vulkan driver. CI fails a build that needs more. It is built with the C
+  runtime linked in and ggml's OpenMP off.
 - Model weights, reference dumps and audio are never committed. `.gitignore` covers `models/`, `reference/*/out/`,
   `*.gguf` and `*.wav`.
 

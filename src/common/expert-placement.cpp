@@ -73,7 +73,7 @@ void refuse_experts_device_cannot_compute(const ModelFile & m, ggml_backend_t ba
 
 ExpertPlacement::ExpertPlacement(const ModelFile & m, int layers, uint64_t working, ggml_backend_t backend, int threads, const std::string & model,
                                  const std::function<bool(const std::string & name)> & loads)
-    : layers_(layers), held_(layers), cpu_(nullptr, ggml_backend_free), pool_(nullptr, ggml_threadpool_free) {
+    : layers_(layers), held_(layers), cpu_(nullptr, ggml_backend_free) {
     ggml_backend_dev_t device = ggml_backend_get_device(backend);
     if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU) return;
     size_t free = 0, total = 0;
@@ -94,10 +94,7 @@ ExpertPlacement::ExpertPlacement(const ModelFile & m, int layers, uint64_t worki
     // A pool that waits between graphs, since the CPU computes a graph of each layer for every row: ggml's threads
     // started for each graph made a row of Drama 3 take 95 ms where the pool takes 58, on an RTX 2080 with an i9-9900K
     // and 8 threads (2026-10-15).
-    ggml_threadpool_params params = ggml_threadpool_params_default(threads);
-    pool_.reset(ggml_threadpool_new(&params));
-    if (!pool_) throw Error(Fault::OutOfMemory, "cannot start the CPU's threads for the experts");
-    ggml_backend_cpu_set_threadpool(cpu_.get(), pool_.get());
+    pool_ = CpuThreadpool(cpu_.get(), threads, "the experts");
 }
 
 ggml_backend_t ExpertPlacement::place(const std::string & name, ggml_backend_t backend) const {

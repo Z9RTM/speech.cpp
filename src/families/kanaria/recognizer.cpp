@@ -29,15 +29,11 @@ bool whitespace(uint32_t c) {
 }  // namespace
 
 Recognizer::OnCpu::OnCpu(const ModelFile & device, int threads)
-    : pool(nullptr, ggml_threadpool_free),
-      backend(start_device(find_device("cpu"), threads), ggml_backend_free),
+    : backend(start_device(find_device("cpu"), threads), ggml_backend_free),
       model(device, backend.get(), [](const std::string & name) { return name.rfind("dec.", 0) == 0 || name.rfind("joint.", 0) == 0; }),
       transducer(model),
       decoder(transducer, backend.get()) {
-    ggml_threadpool_params params = ggml_threadpool_params_default(threads);
-    pool.reset(ggml_threadpool_new(&params));
-    if (!pool) throw Error(Fault::OutOfMemory, "cannot start the CPU's threads for the decoding");
-    ggml_backend_cpu_set_threadpool(backend.get(), pool.get());
+    pool = CpuThreadpool(backend.get(), threads, "the decoding");
 }
 
 Recognizer::Recognizer(const std::string & path, ggml_backend_t backend, int threads, std::optional<Attention> attention)

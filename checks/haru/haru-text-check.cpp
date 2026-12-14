@@ -16,7 +16,6 @@
 #include "args.h"
 #include "backend.h"
 #include "compare.h"
-#include "ggml-cpu.h"
 #include "haru/layout.h"
 #include "npy.h"
 #include "qwen35-decoder.h"
@@ -73,7 +72,7 @@ int main(int argc, char ** argv) {
     // NVFP4 36.0 dB on the CPU and 36.5 dB on Vulkan, at layer 44's mixer on both; IQ2_S 49.3 dB on Vulkan, and 15.8 dB
     // on the CPU at layer 45's mixer, whose IQ4_XS projections the CPU multiplies by inputs rounded to 8 bits in blocks
     // of 256 values with one scale (Q8_K), coarse where the last layers' inputs hold large values.
-    const bool cpu = ggml_backend_is_cpu(backend);
+    const bool cpu = is_cpu_backend(backend);
     const double bound_db = type == "NVFP4" ? 30 : type == "IQ2_S" ? (cpu ? 12 : 40) : cpu ? 100 : 50;
     bool ok = true;
 

@@ -13,6 +13,7 @@
 #include "error.h"
 #include "json.h"
 #include "log.h"
+#include "utf8.h"
 
 namespace {
 
@@ -37,7 +38,7 @@ Error file_error(const std::string & message) {
  */
 Gguf open_gguf(const std::string & path, ggml_context ** ctx) {
     route_ggml_log();
-    std::unique_ptr<FILE, decltype(&std::fclose)> f(ggml_fopen(path.c_str(), "rb"), &std::fclose);
+    std::unique_ptr<FILE, decltype(&std::fclose)> f(open_file(path, "rb"), &std::fclose);
     if (!f) throw Error(Fault::Io, "cannot open " + path + "; check the path and that the file can be read");
     f.reset();
     gguf_init_params params = {/*no_alloc =*/true, /*ctx =*/ctx};
@@ -262,7 +263,7 @@ void ModelFile::allocate(const std::function<ggml_backend_t(const std::string & 
 }
 
 void ModelFile::load() {
-    std::unique_ptr<FILE, decltype(&std::fclose)> f(ggml_fopen(path_.c_str(), "rb"), &std::fclose);
+    std::unique_ptr<FILE, decltype(&std::fclose)> f(open_file(path_, "rb"), &std::fclose);
     if (!f) throw Error(Fault::Io, "cannot open " + path_);
     const uint64_t data_offset = gguf_get_data_offset(gguf_.get());
     std::vector<uint8_t> piece;

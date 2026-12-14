@@ -17,7 +17,6 @@
 #include "cohere-transcribe/recognizer.h"
 #include "compare.h"
 #include "dumps.h"
-#include "ggml-cpu.h"
 #include "weight-types.h"
 
 using namespace cohere_transcribe;
@@ -36,7 +35,7 @@ int main(int argc, char ** argv) {
         {
             Recognizer recognizer(args[1], backend);
             const ModelFile & model = recognizer.model();
-            const bool exact = model.tensor("dec.blk.0.attn_q")->type == GGML_TYPE_F32 && ggml_backend_is_cpu(backend);
+            const bool exact = model.tensor("dec.blk.0.attn_q")->type == GGML_TYPE_F32 && is_cpu_backend(backend);
             const double threshold_db = exact ? 50 : 20;
             std::printf("logits threshold: %.0f dB; ids and texts %s\n", threshold_db, exact ? "must equal the dumps'" : "are reported");
             for (const auto & dir : cohere_dumps(args[2], model)) {

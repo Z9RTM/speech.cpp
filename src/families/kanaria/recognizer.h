@@ -6,10 +6,10 @@
 #include <string>
 #include <vector>
 
+#include "backend.h"
 #include "encoder.h"
 #include "energy-split.h"
 #include "frontend.h"
-#include "ggml-cpu.h"
 #include "model-file.h"
 #include "transducer.h"
 
@@ -104,7 +104,7 @@ private:
     struct OnCpu {
         OnCpu(const ModelFile & device, int threads);
 
-        std::unique_ptr<ggml_threadpool, decltype(&ggml_threadpool_free)> pool;
+        CpuThreadpool pool;
         std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend;
         ModelFile model;
         Transducer transducer;

@@ -35,12 +35,6 @@ param(
     if ($architecture -ne 'AMD64') {
         Stop-Install "the Windows release is for x64, and this machine is $architecture; build speech.cpp from source as its README says"
     }
-    # speech.exe links the Vulkan loader, which every GPU driver of NVIDIA, AMD and Intel installs; without it Windows
-    # refuses to start speech.exe with a dialog. A 32-bit process sees System32 through Sysnative.
-    $system = if ([Environment]::Is64BitProcess) { 'System32' } else { 'Sysnative' }
-    if (-not (Test-Path -LiteralPath (Join-Path $env:SystemRoot "$system\vulkan-1.dll"))) {
-        Stop-Install 'speech.exe needs the Vulkan loader, vulkan-1.dll, which the GPU driver of NVIDIA, AMD or Intel installs; install the GPU''s driver and run this again'
-    }
 
     # The latest release is where GitHub's /releases/latest redirects, which needs no API and counts against no rate
     # limit, as install.sh asks it. The redirect is read rather than followed, since Windows PowerShell 5.1 and

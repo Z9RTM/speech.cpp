@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "args.h"
-#include "ggml-cpu.h"
+#include "backend.h"
 #include "cohere-transcribe/frontend.h"
 #include "cohere-transcribe/layout.h"
 #include "energy-split.h"
@@ -28,7 +28,7 @@ int main(int argc, char ** argv) {
     try {
         bool ok = true;
         // The frontend runs on the host; the backend only holds its window and filterbank.
-        ggml_backend_t backend = ggml_backend_cpu_init();
+        ggml_backend_t backend = init_backend("cpu");
         {
             const ModelFile model(args[1], backend, layout, [](const std::string & name) { return name.rfind("frontend.", 0) == 0; });
             const Frontend frontend(model);

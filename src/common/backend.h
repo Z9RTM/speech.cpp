@@ -50,3 +50,25 @@ ggml_backend_t init_backend(const std::string & name);
 
 /** The kind of device `backend` runs on, as a voice file names it: "cpu", "gpu" or "igpu". */
 std::string device_kind(ggml_backend_t backend);
+
+/** Whether `backend` runs on the CPU, without calling into ggml's CPU backend library directly. */
+bool is_cpu_backend(ggml_backend_t backend);
+
+/**
+ * A ggml CPU thread pool attached to a CPU backend, looked up through the backend's registry so that it works whether
+ * ggml's CPU backend is linked in or loaded at run time.
+ */
+class CpuThreadpool {
+public:
+    CpuThreadpool() = default;
+    CpuThreadpool(ggml_backend_t backend, int threads, const std::string & purpose);
+    ~CpuThreadpool();
+    CpuThreadpool(const CpuThreadpool &) = delete;
+    CpuThreadpool & operator=(const CpuThreadpool &) = delete;
+    CpuThreadpool(CpuThreadpool && other) noexcept;
+    CpuThreadpool & operator=(CpuThreadpool && other) noexcept;
+
+private:
+    ggml_threadpool_t pool_ = nullptr;
+    void (*free_)(ggml_threadpool_t) = nullptr;
+};

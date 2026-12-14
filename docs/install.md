@@ -37,8 +37,8 @@ The startup file is `~/.zshrc` for zsh, `~/.bashrc` for bash on Linux and `~/.ba
 `~/.config/fish/conf.d/speech.cpp.fish` for fish, and `~/.profile` for any other shell.
 
 On Linux the installer picks the Vulkan build when the Vulkan loader, `libvulkan.so.1`, is installed, and the CPU build
-otherwise, and says which. On Windows it needs the Vulkan loader, `vulkan-1.dll`, which the GPU driver of NVIDIA, AMD or
-Intel installs; without it the installer stops and says so.
+otherwise, and says which. On Windows it installs the one x64 archive, which uses Vulkan when a GPU driver provides
+`vulkan-1.dll` and runs on the CPU otherwise.
 
 ## Options
 
@@ -94,7 +94,8 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\speech.cpp", "$env:LOCAL
 ## Requirements
 
 - **macOS**: Apple silicon. On an Intel Mac, [build from source](#build-from-source).
-- **Windows**: x64 and the Vulkan loader of a GPU driver.
+- **Windows**: x64. Uses Vulkan when a GPU driver provides the Vulkan loader (`vulkan-1.dll`), and runs on the CPU
+  otherwise, picking the CPU backend for the processor at run time.
 - **Linux**: x86-64 with AVX2, FMA and F16C (Intel Haswell, AMD Excavator or later), and glibc 2.34 or later: Ubuntu
   22.04, Debian 12, Fedora 35, RHEL 9 and the releases after them.
   - The Vulkan build also needs the Vulkan loader (`libvulkan1` on Debian and Ubuntu, `vulkan-loader` on Fedora), without
@@ -114,15 +115,16 @@ the library downloads one itself.
 | Platform | Runs on |
 |---|---|
 | `macos-arm64-metal` | macOS on Apple silicon, with Metal |
-| `windows-x64-vulkan` | Windows x64, with Vulkan |
+| `windows-x64-vulkan` | Windows x64, with Vulkan or on the CPU |
 | `linux-x64-vulkan` | Linux x86-64, with Vulkan |
 | `linux-x64-cpu` | Linux x86-64, on the CPU alone |
 | `wasm` | web pages, as WebAssembly on the CPU ([browser.md](browser.md)); the installer does not install it |
 
 | File in the archive | What it is |
 |---|---|
-| `speech` or `speech.exe` | the command, with the library and ggml linked in |
+| `speech` or `speech.exe` | the command |
 | `libspeech.4.dylib` and the link `libspeech.dylib`, `libspeech.so.4` and the link `libspeech.so`, or `speech.dll` and its import library `speech.lib` | the shared library, which exports the C API and nothing else; 4 is the C API's major version |
+| `ggml.dll`, `ggml-base.dll`, `ggml-vulkan.dll` and `ggml-cpu-*.dll` | Windows archive only: ggml and its dynamically loaded backends, which sit beside `speech.exe` and `speech.dll` |
 | `speech.h` | the C API ([c-api.md](c-api.md)) |
 
 `speech-<version>-wasm.zip` holds the library in WebAssembly in place of `speech` and the shared library, with a page

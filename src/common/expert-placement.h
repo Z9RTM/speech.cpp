@@ -5,8 +5,8 @@
 #include <memory>
 #include <string>
 
+#include "backend.h"
 #include "ggml-backend.h"
-#include "ggml-cpu.h"
 #include "model-file.h"
 
 /**
@@ -68,5 +68,5 @@ private:
     /** The layers that have experts, and those of them whose experts the GPU holds, where the CPU computes some. */
     int expert_layers_ = 0, held_expert_layers_ = 0;
     std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> cpu_;
-    std::unique_ptr<ggml_threadpool, decltype(&ggml_threadpool_free)> pool_;
+    CpuThreadpool pool_;
 };

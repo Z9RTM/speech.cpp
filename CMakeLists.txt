@@ -91,6 +91,16 @@ add_library(speechcommon STATIC
 )
 target_include_directories(speechcommon PUBLIC src/common)
 target_link_libraries(speechcommon PUBLIC ggml::ggml)
+# ggml's installed CMake package sets GGML_SHARED_LIB and GGML_BACKEND_DL as variables without propagating them on the
+# imported target.
+if (SPEECH_INSTALLED_GGML)
+    if (GGML_SHARED_LIB)
+        target_compile_definitions(speechcommon PUBLIC GGML_SHARED)
+    endif()
+    if (GGML_BACKEND_DL)
+        target_compile_definitions(speechcommon PUBLIC GGML_BACKEND_DL)
+    endif()
+endif()
 # A file of a newer layout is refused naming the release that reads it and this one.
 target_compile_definitions(speechcommon PRIVATE SPEECH_VERSION="${PROJECT_VERSION}")
 if (WIN32)

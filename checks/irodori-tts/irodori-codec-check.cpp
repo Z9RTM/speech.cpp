@@ -25,7 +25,6 @@
 #include "backend.h"
 #include "compare.h"
 #include "irodori-dumps.h"
-#include "ggml-cpu.h"
 #include "irodori-tts/codec.h"
 #include "irodori-tts/layout.h"
 #include "irodori-tts/loudness.h"
@@ -211,7 +210,7 @@ bool check_decoder(Codec & codec, ggml_backend_t backend, const std::string & mo
     }
 
     if (std::string(ggml_backend_name(backend)) != "CPU") {
-        ggml_backend_t cpu = ggml_backend_cpu_init();
+        ggml_backend_t cpu = init_backend("cpu");
         const ModelFile cpu_model(model_path, cpu, model_layout);
         Codec cpu_codec(cpu_model, cpu);
         const std::vector<float> reference = decode_whole(cpu_codec, cpu, latent);

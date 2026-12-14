@@ -15,7 +15,6 @@
 #include "cohere-transcribe/layout.h"
 #include "compare.h"
 #include "dumps.h"
-#include "ggml-cpu.h"
 #include "weight-types.h"
 
 using namespace cohere_transcribe;
@@ -41,7 +40,7 @@ int main(int argc, char ** argv) {
             // inputs of its linear layers and pointwise convolutions rounded as Q8_0 rounds them, it puts the 2B model's
             // on the 36 frames of ja-long's last chunk 5.2 dB from it, and on the other chunks 8.9 to 30.1 dB (CPU,
             // 2026-12-08).
-            const double threshold_db = type == GGML_TYPE_F32 && ggml_backend_is_cpu(backend) ? 60 : type == GGML_TYPE_Q8_0 ? 3 : 15;
+            const double threshold_db = type == GGML_TYPE_F32 && is_cpu_backend(backend) ? 60 : type == GGML_TYPE_Q8_0 ? 3 : 15;
             std::printf("bridge output threshold: %.0f dB\n", threshold_db);
             ggml_gallocr_t allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
             for (const auto & dir : cohere_dumps(args[2], model)) {

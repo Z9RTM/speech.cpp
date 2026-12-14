@@ -13,7 +13,6 @@
 #include "reference-dumps.h"
 #include "fastconformer/encoder.h"
 #include "fastconformer/layout.h"
-#include "ggml-cpu.h"
 #include "npy.h"
 #include "weight-types.h"
 
@@ -48,7 +47,7 @@ int main(int argc, char ** argv) {
             // F32 weights, its error growing layer by layer from 122 dB after the subsampling. In float32 on the CPU a
             // wrong operation shows at once: local attention whose band misses one frame on one side gives 27 to 50 dB,
             // so that case takes 80 dB, and the half-precision ones 25 dB.
-            const bool float32 = ggml_backend_is_cpu(backend) && model.tensor("blk.0.ff1_up.weight")->type == GGML_TYPE_F32;
+            const bool float32 = is_cpu_backend(backend) && model.tensor("blk.0.ff1_up.weight")->type == GGML_TYPE_F32;
             const double threshold_db = float32 ? 80 : 25;
             std::printf("encoder output threshold: %.0f dB\n", threshold_db);
             ggml_gallocr_t allocr = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));

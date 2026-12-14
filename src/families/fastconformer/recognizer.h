@@ -5,12 +5,12 @@
 #include <string>
 #include <vector>
 
+#include "backend.h"
 #include "ctc.h"
 #include "decoder.h"
 #include "detokenizer.h"
 #include "encoder.h"
 #include "nemo-frontend.h"
-#include "ggml-cpu.h"
 #include "model-file.h"
 #include "times.h"
 #include "transducer.h"
@@ -225,7 +225,7 @@ private:
     struct OnCpu {
         OnCpu(const ModelFile & device, int threads, const std::vector<std::string> & names);
 
-        std::unique_ptr<ggml_threadpool, decltype(&ggml_threadpool_free)> pool;
+        CpuThreadpool pool;
         std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend;
         ModelFile model;
         Transducer transducer;

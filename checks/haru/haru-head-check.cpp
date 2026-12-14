@@ -16,7 +16,6 @@
 #include "args.h"
 #include "backend.h"
 #include "compare.h"
-#include "ggml-cpu.h"
 #include "haru/head.h"
 #include "haru/layout.h"
 #include "json-reader.h"
@@ -71,7 +70,7 @@ int main(int argc, char ** argv) {
     // Haru-122B-A10B-Preview against dump_moe.py's float32 head and logits of the file's own weights, on an EPYC 9535 and
     // an RTX PRO 6000 with Vulkan on 2026-12-04, both builds and both dumps gave at least 60.4 dB for the logits and
     // 56.7 dB for the head.
-    const bool cpu = ggml_backend_is_cpu(backend);
+    const bool cpu = is_cpu_backend(backend);
     const double logits_db = trained ? 50 : cpu ? 100 : 60, head_db = trained ? 45 : cpu ? 100 : 40;
     bool ok = true;
 

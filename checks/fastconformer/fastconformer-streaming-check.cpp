@@ -66,7 +66,7 @@ int main(int argc, char ** argv) {
             if (!encoder.streaming()) throw std::runtime_error(args[1] + " is not a streaming model");
             const ModelFile & model = recognizer.model();
             // The thresholds of the encoder check, whose arithmetic this is, chunk by chunk.
-            const bool float32 = ggml_backend_is_cpu(backend) && model.tensor("blk.0.ff1_up.weight")->type == GGML_TYPE_F32;
+            const bool float32 = is_cpu_backend(backend) && model.tensor("blk.0.ff1_up.weight")->type == GGML_TYPE_F32;
             const double threshold_db = float32 ? 90 : 25;
             std::printf("encoder output and prompt threshold: %.0f dB\n", threshold_db);
             // The prompt each BCP 47 tag of a locale takes: the locale's own, with a script or an extension too, and for
