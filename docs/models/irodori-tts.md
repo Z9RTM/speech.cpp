@@ -1,6 +1,7 @@
 # Irodori-TTS
 
-Aratako's Irodori-TTS models speak Japanese in the voice of a reference recording, or in a voice described in words.
+Aratako's Irodori-TTS models, and DeNA's distillations of v5, speak Japanese in the voice of a reference recording, or in
+a voice described in words.
 
 | Name | Upstream | Languages | File |
 |---|---|---|---|
@@ -9,6 +10,8 @@ Aratako's Irodori-TTS models speak Japanese in the voice of a reference recordin
 | `irodori-tts-large` | [Aratako/Irodori-TTS-v4-Large](https://huggingface.co/Aratako/Irodori-TTS-v4-Large) | Japanese | `Irodori-TTS-3.4B-v4-Q8_0.gguf`, 3.88 GB |
 | `irodori-tts-v5` | [Aratako/Irodori-TTS-v5-Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) | Japanese | `Irodori-TTS-1.3B-v5-Q8_0.gguf`, 1.66 GB |
 | `irodori-tts-v5-mf` | [Aratako/Irodori-TTS-v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) | Japanese | `Irodori-TTS-1.3B-MF-v5-Q8_0.gguf`, 1.65 GB |
+| `irodori-tts-v5-pdd4` | [dena-ai/Irodori-TTS-v5-Small-PDD-4step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) | Japanese | `Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf`, 1.76 GB |
+| `irodori-tts-v5-pdd2` | [dena-ai/Irodori-TTS-v5-Small-PDD-2step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step) | Japanese | `Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf`, 1.76 GB |
 
 `irodori-tts-large`, whose text encoder is Google's T5Gemma 2, is under the
 [Gemma Terms of Use](https://ai.google.dev/gemma/terms); the others are under the MIT License.
@@ -26,6 +29,9 @@ speech tts irodori-tts-v5 --voice none --original-audio out.wav --original-text 
 # irodori-tts-v5-mf: v5 in 4 steps, in the voice of a recording
 speech tts irodori-tts-v5-mf --add-voice me=me.voice.gguf --voice me --instructions "明るく元気な話し方" -o out.wav \
     "[cheerful, animated]おはようございます！今日も一日、よろしくお願いします。"
+# irodori-tts-v5-pdd4: v5 in 4 steps with a voice described in words, decoded by the faster of the distilled decoders
+speech tts irodori-tts-v5-pdd4 --voice none --voice-caption "明るく元気な若い女性" --codec-decoder w384-48k -o out.wav \
+    "[cheerful, animated]おはようございます！今日も一日、よろしくお願いします。"
 ```
 
 ## What it does
@@ -40,6 +46,16 @@ speech tts irodori-tts-v5-mf --add-voice me=me.voice.gguf --voice me --instructi
 - `irodori-tts-v5-mf` is `irodori-tts-v5` sampled in 4 steps as `irodori-tts-mf` samples v4, with the guidance learned
   into the model: it takes the tags, the way of speaking, a paragraph in one request and continuations as
   `irodori-tts-v5` does, and neither a voice described in words (`voice_caption`) nor the guidance's settings.
+- `irodori-tts-v5-pdd4` and `irodori-tts-v5-pdd2` are DeNA's distillations of `irodori-tts-v5` into 4 and 2 steps, with
+  the guidance learned into the model. They take everything `irodori-tts-v5` does but `steps` and the guidance's
+  settings, `voice_caption` included, and their files also hold faster decoders ([below](#decoders)).
+  `irodori-tts-v5-pdd4` reads as accurately as `irodori-tts-v5` and is the one to take; `irodori-tts-v5-pdd2` is for a
+  short text that should come a little sooner. `irodori-tts-v5-pdd2` sounds slightly less natural, and where it
+  continues a long stretch of speech it slurs words: a paragraph of 30 sentences, whose later pieces each continue the
+  speech before them, was heard at a CER of 19.9%, against 5.61% for `irodori-tts-v5-pdd4`, 6.89% for
+  `irodori-tts-v5-mf` and 2.97% for `irodori-tts-v5` (the voice none, seeds 1 to 6, Q8_0, as `qwen3-asr-1.7b` hears
+  it). The official runtime does the same: given 39 s of that speech to continue, it slurred the next five sentences,
+  and speech.cpp's audio of the same request lies 59.5 dB from the official's on the CPU.
 - It makes a whole sentence's speech at 48 kHz, its length predicted beforehand, and ends it where the model goes
   silent rather than at the predicted length.
 - Audio comes after the whole sentence is made, in windows: the first 0.48 s, then windows sized to stay ahead of
@@ -86,7 +102,8 @@ speech voice Irodori-TTS-859M-v4.1-F16.gguf my-speaker.speaker.safetensors my-sp
   「落ち着いた低い声の中年男性」; a request with a reference takes its voice from the reference and refuses
   `voice_caption`. `instructions` describes the way of speaking, with any voice, such as 「明るく元気な話し方」.
   `irodori-tts-v5-mf` takes `instructions` alone and refuses `voice_caption` with `unsupported`, since it was not
-  trained with voice captions: give it a reference, or make one with `irodori-tts-v5` and its `voice_caption`.
+  trained with voice captions: give it a reference, or make one with `irodori-tts-v5`, `irodori-tts-v5-pdd4` or
+  `irodori-tts-v5-pdd2` and its `voice_caption`.
 - **A paragraph is one request.** Its first sentence is spoken alone, so that its audio comes after one sentence's
   sampling, and the rest is spoken as speech that continues it, in one pass where it fits 60 s with the first
   sentence, and in pieces of at most 30 s past that. Each piece hears the speech before it that fits 60 s whole with
@@ -95,8 +112,8 @@ speech voice Irodori-TTS-859M-v4.1-F16.gguf my-speaker.speaker.safetensors my-sp
 
 ### Continuing speech
 
-`irodori-tts-v5` and `irodori-tts-v5-mf` continue a recording: given its audio and its words, they speak the text in the
-same voice and way of speaking, as if the recording went on. A caller that speaks a conversation or a long document a part at a time gives
+The v5 models continue a recording: given its audio and its words, they speak the text in the same voice and way of
+speaking, as if the recording went on. A caller that speaks a conversation or a long document a part at a time gives
 each request the speech before it.
 
 | Entry point | The recording | Its words |
@@ -113,6 +130,25 @@ a later piece hears the recording and reads its words only where they fit 60 s w
 
 The model reads all the words, also those of the audio it does not hear, and then speaks some of them again in place of
 the new text. Give a long recording's last sentences, as many as fit 60 s with the new speech, and their words alone.
+
+## Decoders
+
+The files of `irodori-tts-v5-pdd4` and `irodori-tts-v5-pdd2` hold two decoders that DeNA distilled from the codec's, beside
+the codec's own. They turn the same latent into 48 kHz audio with fewer channels, so the same speech comes faster, and
+`codec_decoder` chooses one for a request. The decoder takes most of a synthesis's time on a GPU, so a faster one raises
+the RTFx most:
+
+| `codec_decoder` | Channels | RTFx of `irodori-tts-v5-pdd4`, M5 / RTX 2080 | UTMOS | CER |
+|---|---|---|---|---|
+| `original` (the default) | 1536, the codec's own | 8.9 / 15 | 2.607 | 6.62% |
+| `w768-48k` | 768 | 16 / 23 | 2.610 | 6.62% |
+| `w384-48k` | 384 | 22 / 28 | 2.569 | 6.73% |
+
+The RTFx is speech-bench's 20 Japanese sentences in a voice file of one reference, Q8_0, seeds 1 and 2. The UTMOS
+(UTMOS22 strong) and the CER (as `qwen3-asr-1.7b` hears it) are of the same 40 latents of `irodori-tts-v5` at 40 steps,
+those 20 sentences in the reference's voice and in the voice none, decoded by each decoder in the official PyTorch code:
+`w768-48k` sounds as `original` does, and `w384-48k` slightly less natural. Voices work with every decoder, since they
+hold the encoder's latent.
 
 ## Long text on v4
 
@@ -135,13 +171,14 @@ the new text. Give a long recording's last sentences, as many as fit 60 s with t
 | `voice` | required | `none`, or a voice added since loading |
 | `language` | `auto` | `ja`; checked, not used |
 | `seed` | drawn | 0 to 2^53 - 1 |
-| `steps` | 4 (`irodori-tts-mf`, `irodori-tts-v5-mf`), 40 (the others) | 1 or more |
-| `seconds` | none | 0.5 to 30 (60 for `irodori-tts-v5` and `irodori-tts-v5-mf`): fixes the length instead of predicting it, and speaks the text in one pass |
+| `steps` | 4 (`irodori-tts-mf`, `irodori-tts-v5-mf`), 40 (`irodori-tts`, `irodori-tts-large`, `irodori-tts-v5`) | 1 or more; the PDD models take their own 4 or 2 steps alone |
+| `seconds` | none | 0.5 to 30 (60 for the v5 models): fixes the length instead of predicting it, and speaks the text in one pass |
 | `duration_scale` | 1 | above 0: multiplies the predicted length |
 | `speed` | 1 | 0.25 to 4: divides the length |
 | `instructions` | `""` | v4: the voice and the way of speaking in words, at most 512 tokens; v5: the way of speaking, at most 256 tokens |
-| `voice_caption` | `""` | `irodori-tts-v5`: the voice of `voice none` in words, at most 256 tokens |
+| `voice_caption` | `""` | `irodori-tts-v5` and the PDD models: the voice of `voice none` in words, at most 256 tokens |
 | `original_text` | `""` | v5: the words of the recording the speech continues ([Continuing speech](#continuing-speech)) |
+| `codec_decoder` | `original` | the PDD models: the decoder of the latent, `original`, `w768-48k` or `w384-48k` ([Decoders](#decoders)) |
 | `keep_tail` | false | keep the whole length, rather than end where the speech goes silent |
 | `tail_window_size`, `tail_std_threshold`, `tail_mean_threshold` | 20, 0.05, 0.1 | how silence is found: this many frames with a spread and a mean under these |
 | `cfg_scale_text`, `cfg_scale_speaker`, `cfg_scale_instructions` | 3, 5, 3 (5 for `irodori-tts-v5`) | the guidance's scales; 0 turns that condition's guidance off |
@@ -156,9 +193,9 @@ the new text. Give a long recording's last sentences, as many as fit 60 s with t
 | `speaker_kv_scale` | 1 | above 1, the speech follows the voice more closely |
 | `speaker_kv_min_t`, `speaker_kv_max_layers` | 0.9, 12 (24 for `irodori-tts-large`) | the steps and layers that `speaker_kv_scale` applies to |
 
-`irodori-tts-mf` and `irodori-tts-v5-mf` take the options down to `tail_mean_threshold`; the options from
-`cfg_scale_text` on are the runtime's sampling settings, which only `irodori-tts`, `irodori-tts-large` and
-`irodori-tts-v5` take. `speech info` shows each option's
+`irodori-tts-mf`, `irodori-tts-v5-mf` and the PDD models take the options down to `tail_mean_threshold`, the PDD models
+without `steps`; the options from `cfg_scale_text` on are the runtime's sampling settings, which only `irodori-tts`,
+`irodori-tts-large` and `irodori-tts-v5` take. `speech info` shows each option's
 range. A request whose options contradict each other, or set one that another leaves without effect, is refused before
 any work, naming the option: `seconds` with `duration_scale`, for example, or the guidance's settings with both scales
 at 0.
@@ -178,6 +215,9 @@ Every stage is checked against the official implementation's tensors:
 | `irodori-tts-v5`: whole synthesis from the official noise | the official length on every device; 38 to 102 dB on the CPU in F32, 19 to 53 dB on Metal in F32, 13 to 49 dB on Vulkan with F16, and 3 to 22 dB on a GPU where strong guidance amplifies its rounding |
 | `irodori-tts-v5-mf`: text, style caption, conditions and each sampling step | 91 dB or more on the CPU in F32; each step 52 dB or more on Metal and 49 dB or more on Vulkan in F32 |
 | `irodori-tts-v5-mf`: whole synthesis from the official noise | the official length on every device; 50 to 108 dB on the CPU in F32, 11 to 51 dB on Metal in F32, 11 to 48 dB on Vulkan with F16 |
+| `irodori-tts-v5-pdd4` and `irodori-tts-v5-pdd2`: text, captions, conditions and each sampling step, against the model card's code | 91 dB or more on the CPU in F32; each step 43 dB or more on Metal and 51 dB or more on Vulkan in F32 |
+| `irodori-tts-v5-pdd4` and `irodori-tts-v5-pdd2`: whole synthesis from the official noise | the official length on every device; 58 to 101 dB on the CPU in F32, 7.8 to 48 dB on Metal in F32, 22 to 38 dB on Vulkan (`irodori-tts-v5-pdd4` in F32, `irodori-tts-v5-pdd2` with F16) |
+| The distilled decoders, against their official code | 114 to 119 dB on the CPU in F32, 59 to 62 dB on Metal and 59 to 63 dB on Vulkan in F32 |
 
 On a GPU the audio is the same speech rather than the same waveform, since the GPU's matrix kernels round differently.
 
@@ -192,16 +232,19 @@ model's default type, with seeds 1 and 2 (seed 1 for `irodori-tts-large`), as `q
 | `irodori-tts-large`, 40 steps | 5.0% / 5.0% |
 | `irodori-tts-v5`, 40 steps | 2.2% / 2.2% |
 | `irodori-tts-v5-mf` | 2.9% / 3.7% |
+| `irodori-tts-v5-pdd4` | 1.3% / 1.2% |
+| `irodori-tts-v5-pdd2` | 1.6% / 2.0% |
 
 ## Weight types
 
 Each model comes in five types, and `NAME:TYPE` fetches one (`speech tts irodori-tts:q8_0`). The codec stays F32 in
-every type, so the files shrink less than other models'. `irodori-tts-large` fetches Q8_0, which sounds as F16 does in
-half the memory and leaves room on a GPU of 8 GB, and `irodori-tts-v5` and `irodori-tts-v5-mf` fetch Q8_0, which is
-heard as accurately as F16 in two thirds of its memory.
+every type, and so do the PDD models' distilled decoders, so the files shrink less than other models'.
+`irodori-tts-large` fetches Q8_0, which sounds as F16 does in half the memory and leaves room on a GPU of 8 GB, and the
+v5 models fetch Q8_0, which is heard as accurately as F16 in two thirds of its memory.
 
 speech-bench's 20 Japanese sentences in a voice file of one reference with seed 1, `irodori-tts` and
-`irodori-tts-large` at 16 steps, `irodori-tts-v5` at 40 and `irodori-tts-v5-mf` at 4, on an Apple M5 with Metal and an
+`irodori-tts-large` at 16 steps, `irodori-tts-v5` at 40, `irodori-tts-v5-mf` at 4 and the PDD models at their own steps
+with the codec's own decoder, on an Apple M5 with Metal and an
 RTX 2080 with Vulkan: the CER is of the speech as `qwen3-asr-1.7b` hears it, the memory the process's peak on the M5,
 whose GPU shares it, the VRAM the video memory in use on the RTX 2080, and the RTFx the seconds of audio over the
 seconds they took, so larger is faster.
@@ -233,6 +276,16 @@ seconds they took, so larger is faster.
 | `irodori-tts-v5-mf` | Q6_K | 1.39 GB | 1.8% / - | 1.44 GiB | - | 7.2 / - |
 | `irodori-tts-v5-mf` | Q5_K | 1.24 GB | 3.2% / - | 1.31 GiB | - | 7.3 / - |
 | `irodori-tts-v5-mf` | Q4_K | 1.11 GB | 15.6% / - | 1.18 GiB | - | 7.5 / - |
+| `irodori-tts-v5-pdd4` | F16 | 2.85 GB | 2.2% / - | 2.80 GiB | - | 8.8 / - |
+| `irodori-tts-v5-pdd4` | Q8_0 | 1.76 GB | 1.2% / 1.2% | 1.78 GiB | 1.98 GiB | 8.9 / 15 |
+| `irodori-tts-v5-pdd4` | Q6_K | 1.50 GB | 2.0% / - | 1.53 GiB | - | 8.8 / - |
+| `irodori-tts-v5-pdd4` | Q5_K | 1.35 GB | 1.0% / - | 1.40 GiB | - | 8.8 / - |
+| `irodori-tts-v5-pdd4` | Q4_K | 1.22 GB | 1.3% / - | 1.27 GiB | - | 8.8 / - |
+| `irodori-tts-v5-pdd2` | F16 | 2.85 GB | 1.2% / - | 2.80 GiB | - | 9.4 / - |
+| `irodori-tts-v5-pdd2` | Q8_0 | 1.76 GB | 1.2% / 1.0% | 1.78 GiB | 1.98 GiB | 9.5 / 17 |
+| `irodori-tts-v5-pdd2` | Q6_K | 1.50 GB | 1.2% / - | 1.54 GiB | - | 9.4 / - |
+| `irodori-tts-v5-pdd2` | Q5_K | 1.35 GB | 1.0% / - | 1.40 GiB | - | 9.4 / - |
+| `irodori-tts-v5-pdd2` | Q4_K | 1.22 GB | 1.2% / - | 1.27 GiB | - | 9.4 / - |
 
 The CER of one type moves by a point or two from seed to seed and between the two machines, and more for
 `irodori-tts-mf`. Most of `irodori-tts-v5-mf`'s 15.6% in Q4_K is one long sentence, whose end `qwen3-asr-1.7b` heard
@@ -243,7 +296,8 @@ as one word repeated.
 speech-bench's 20 Japanese sentences in a voice file of one reference, one request at a time through the worker, in each
 model's default type, with seeds 1 and 2 (seed 1 for `irodori-tts` at 40 steps, for `irodori-tts-large` and for
 `irodori-tts-v5-mf`'s RTFx on the RTX 2080). The time to first audio includes the whole sentence's sampling, so it
-grows with the sentence; for the v5 models it is the first sentence's, however long the text.
+grows with the sentence; for the v5 models it is the first sentence's, however long the text. The PDD models are given
+with the codec's own decoder and with `w384-48k`, the fastest of the distilled decoders ([Decoders](#decoders)).
 
 | Model | Device | Time to first audio, p50 | Time to first audio, p90 | RTFx |
 |---|---|---|---|---|
@@ -260,6 +314,18 @@ grows with the sentence; for the v5 models it is the first sentence's, however l
 | `irodori-tts-v5`, 40 steps | RTX 2080, Vulkan | 1.08 s | 2.13 s | 3.3 |
 | `irodori-tts-v5-mf` | Apple M5, Metal | 0.139 s | 0.224 s | 7.6 |
 | `irodori-tts-v5-mf` | RTX 2080, Vulkan | 0.125 s | 0.264 s | 12 |
+| `irodori-tts-v5-pdd4` | Apple M5, Metal | 0.122 s | 0.225 s | 8.9 |
+| `irodori-tts-v5-pdd4` | RTX 2080, Vulkan | 0.120 s | 0.187 s | 15 |
+| `irodori-tts-v5-pdd4`, `w384-48k` | Apple M5, Metal | 0.083 s | 0.185 s | 22 |
+| `irodori-tts-v5-pdd4`, `w384-48k` | RTX 2080, Vulkan | 0.101 s | 0.164 s | 28 |
+| `irodori-tts-v5-pdd2` | Apple M5, Metal | 0.092 s | 0.152 s | 9.5 |
+| `irodori-tts-v5-pdd2` | RTX 2080, Vulkan | 0.082 s | 0.137 s | 18 |
+| `irodori-tts-v5-pdd2`, `w384-48k` | Apple M5, Metal | 0.054 s | 0.115 s | 25 |
+| `irodori-tts-v5-pdd2`, `w384-48k` | RTX 2080, Vulkan | 0.062 s | 0.110 s | 38 |
+
+The PDD models' DiT takes as long a step as `irodori-tts-v5-mf`'s, which ran at an RTFx of 8.8 on the M5 the same day
+by the same steps (Q8_0, p50 0.124 s): their gain comes from the distilled decoders and, for `irodori-tts-v5-pdd2`, from
+the fewer steps.
 
 The official runtime runs `irodori-tts-large` in FP32 in 36 GB on the M5, at an RTFx of 0.31, and on the RTX 2080 only
 in BF16, at an RTFx of 0.03. It runs `irodori-tts-v5-mf` in FP32 on the M5 at an RTFx of 4.8, making each sentence
