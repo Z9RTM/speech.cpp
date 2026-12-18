@@ -97,7 +97,7 @@ private:
      * so that no decoding's tokens make it. Keywords of blank lines alone are refused rather than read as none, so that a
      * request has keywords exactly where their value is not "", which a caller tells without the rules of whitespace.
      */
-    static std::optional<fastconformer::Vocabulary> vocabulary_of(const RequestValues & values) {
+    std::optional<fastconformer::Vocabulary> vocabulary_of(const RequestValues & values) const {
         const std::string given = values.has(SPEECH_OPT_KEYWORDS) ? values.string(SPEECH_OPT_KEYWORDS) : std::string();
         const std::vector<std::string> keywords = fastconformer::word_entries(given);
         if (keywords.empty() && !given.empty()) {
@@ -120,8 +120,10 @@ private:
                         "carry its times; leave out timestamps or keywords",
                         speech_option_name(SPEECH_OPT_TIMESTAMPS));
         }
+        const std::optional<float> alpha =
+            values.has(SPEECH_OPT_KEYWORDS_ALPHA) ? std::optional<float>((float) values.number(SPEECH_OPT_KEYWORDS_ALPHA)) : std::nullopt;
         return naming(speech_option_name(SPEECH_OPT_KEYWORDS),
-                      [&] { return fastconformer::Vocabulary(keywords, (float) values.number(SPEECH_OPT_KEYWORDS_ALPHA)); });
+                      [&] { return fastconformer::Vocabulary(keywords, alpha, recognizer_.words()->default_alpha()); });
     }
 
     /** A recognition with the custom vocabulary of the request's keywords: its text alone. */
@@ -172,7 +174,9 @@ FamilyInfo describe_fastconformer(const std::shared_ptr<const ModelFile> & file)
     }
     if (fastconformer::WordsModel::offers(*file)) {
         info.options.push_back({SPEECH_OPT_KEYWORDS, false, true, std::string()});
-        info.options.push_back({SPEECH_OPT_KEYWORDS_ALPHA, false, true, (double) file->f32("fastconformer.vocabulary.alpha"), 0, INFINITY, true});
+        // Haas-ASR's alpha where a request gives none depends on the number of words its keywords make, so the option
+        // has no default of its own, as spkcache_len has none apart from the streaming mode.
+        info.options.push_back({SPEECH_OPT_KEYWORDS_ALPHA, false, true, std::nullopt, 0, INFINITY, true});
         info.options.push_back({SPEECH_OPT_KEYWORDS_GUARD, false, true, true});
     } else if (file->layout_version() < 4 && file->str("general.name") == "Haas-ja-v1.0") {
         // Haas-ASR's vocabulary came with layout 4, the first whose files hold its settings.

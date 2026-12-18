@@ -135,11 +135,18 @@ std::vector<TensorSpec> tensors(const ModelFile & m) {
         require(m.f32_array(p + "tokenizer.scores").size() == blank, m, "fastconformer.tokenizer.scores does not score every piece");
         m.u8_array(p + "tokenizer.charsmap");
         for (const char * key : {"add_dummy_prefix", "remove_extra_whitespaces", "escape_whitespaces"}) m.boolean(p + "tokenizer." + key);
-        for (const char * key : {"context_score", "depth_scaling", "unk_score", "alpha", "speech_rms"}) {
+        for (const char * key : {"context_score", "depth_scaling", "unk_score", "alpha", "least_alpha", "speech_rms"}) {
             const float value = m.f32(p + "vocabulary." + key);
             require(std::isfinite(value), m, p + "vocabulary." + key + " is not finite");
         }
         m.size(p + "vocabulary.speech_frame");
+        // default_alpha() falls from alpha to least_alpha between their numbers of words, by the logarithm of their ratio,
+        // and rounds to decimals a double holds.
+        const float alpha = m.f32(p + "vocabulary.alpha"), least = m.f32(p + "vocabulary.least_alpha");
+        require(least > 0 && least <= alpha, m, "fastconformer.vocabulary.least_alpha is not above 0 and at most fastconformer.vocabulary.alpha");
+        require((uint32_t) m.size(p + "vocabulary.alpha_words") < m.u32(p + "vocabulary.least_alpha_words"), m,
+                "fastconformer.vocabulary.alpha_words is not less than fastconformer.vocabulary.least_alpha_words");
+        require(m.u32(p + "vocabulary.alpha_decimals") <= 15, m, "fastconformer.vocabulary.alpha_decimals is more than the 15 a double holds");
     }
 
     // The window's length and the widths of the subsampling's channels, the feed-forward layers, the prediction network
@@ -255,7 +262,7 @@ std::vector<TensorSpec> tensors(const ModelFile & m) {
 }
 
 /**
- * Brings layouts 1 to 6 up. Layout 2 adds fastconformer.decoder.rnnt.max_symbols, the most tokens greedy RNN-T
+ * Brings layouts 1 to 7 up. Layout 2 adds fastconformer.decoder.rnnt.max_symbols, the most tokens greedy RNN-T
  * decoding emits on one frame: layout 1's converter took one RNN-T checkpoint, reazonspeech-nemo-v2, whose
  * decoding.greedy.max_symbols is 10. Layout 3 adds fastconformer.decoder.prediction, LSTM layers for every checkpoint
  * before it, and fastconformer.tokenizer.byte_pieces, which no tokenizer before it had: their converters refused byte
@@ -267,9 +274,20 @@ std::vector<TensorSpec> tensors(const ModelFile & m) {
  * file before it has, so that a file of layout 5 keeps every key it holds. Layout 7 adds the silence heard on either
  * side of the audio: half a second for reazonspeech-nemo-v2, whose package pads its audio so (PAD_SECONDS in
  * pkg/nemo-asr/src/decode.py of reazon-research/ReazonSpeech), and none for every other model, which NeMo's
- * transcribe() hears as it is.
+ * transcribe() hears as it is. Layout 8 holds the settings of Haas-ASR 1.5's custom vocabulary, which speech.cpp follows
+ * for every Haas model: a file of an earlier layout that offers it holds those of Haas-ASR before 1.5, a depth scaling
+ * of 1 and an alpha of 2 whatever the number of words, and takes 1.5's in their place, a depth scaling of 0.5 and the
+ * alpha of default_alpha() in haas_asr/vocabulary.py, 2 up to 20 words, falling to 1.25 at 500, in hundredths.
  */
 void upgrade(ModelFile & m) {
+    if (m.layout_version() >= 4 && m.layout_version() < 8 && m.one_of("fastconformer.vocabulary.kind", {"none", "haas-asr"}) == "haas-asr") {
+        m.upgrade_f32("fastconformer.vocabulary.depth_scaling", 0.5f);
+        m.upgrade_f32("fastconformer.vocabulary.alpha", 2.0f);
+        m.upgrade_u32("fastconformer.vocabulary.alpha_words", 20);
+        m.upgrade_f32("fastconformer.vocabulary.least_alpha", 1.25f);
+        m.upgrade_u32("fastconformer.vocabulary.least_alpha_words", 500);
+        m.upgrade_u32("fastconformer.vocabulary.alpha_decimals", 2);
+    }
     if (m.layout_version() < 7) {
         const uint32_t rate = m.u32("speech.sample_rate");
         m.upgrade_u32("fastconformer.audio.edge_silence_samples", m.str("general.name") == "reazonspeech-nemo-v2" ? rate / 2 : 0);
@@ -294,7 +312,7 @@ void upgrade(ModelFile & m) {
 
 }  // namespace
 
-const Layout layout = {"fastconformer", 7,
+const Layout layout = {"fastconformer", 8,
                        "convert it again with reference/fastconformer/convert.py, or download it again from its Hugging Face "
                        "repository",
                        tensors, upgrade};

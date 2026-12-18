@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -22,26 +23,43 @@ struct FoundWord {
 };
 
 /**
+ * Haas-ASR's default_alpha(): the boosting strength of a vocabulary of `words` words where none is given, `alpha` for at
+ * most `alpha_words` words, falling with the logarithm of the words to `least_alpha` at `least_alpha_words` and beyond,
+ * rounded half up to `decimals` decimals, in doubles as Python computes it.
+ */
+struct DefaultAlpha {
+    double alpha;
+    uint32_t alpha_words;
+    double least_alpha;
+    uint32_t least_alpha_words;
+    uint32_t decimals;
+
+    double operator()(size_t words) const;
+};
+
+/**
  * The custom vocabulary of Haas-ASR (haas_asr/vocabulary.py): words to boost while decoding, and how to write them where
  * a transcript holds them, as its Vocabulary does with the Unicode tables of Python 3.10, on texts indexed by code point
  * as Python's strings are.
  *
  * A word has a written form and readings, the spellings the model may write for it. It is boosted in each reading, in
  * katakana too for a reading of kana alone, and in its written form, all in lower case. A transcript holds it wherever
- * one of these is found, matched without regard to hiragana or katakana, full-width ASCII, case, and spaces between
- * words or where the script changes; the longest match wins, and one that starts or ends in a Latin letter is not
- * matched inside a longer Latin word.
+ * one of these, or the katakana of one of kana that holds hiragana, is found, matched without regard to full-width ASCII,
+ * case, and spaces between words or where the script changes, but with hiragana and katakana apart, so that a reading
+ * in katakana does not match a particle or a verb in hiragana; the longest match wins, and one that starts or ends in a
+ * Latin letter or a katakana letter is not matched inside a longer word of that script.
  */
 class Vocabulary {
 public:
     /**
-     * The words of `entries`, each "written form=reading,reading" as Vocabulary.parse() reads them, and the boosting
-     * strength `alpha`. Written forms and readings are stripped of whitespace and put in NFC, and readings that are empty
-     * or the written form are dropped. The entries of one written form make one word, and of two written forms that NFC
-     * makes one, the later's readings replace the earlier's. An entry without a written form, or not in UTF-8, is an
-     * Error.
+     * The words of `entries`, each "written form=reading,reading" as Vocabulary.parse() reads them, which also takes the
+     * full-width "＝" and the readings separated by "、" or "，", and the boosting strength `alpha`, or where it is none
+     * `default_alpha` of the number of words. Written forms and readings are stripped of whitespace and put in NFC, and
+     * readings that are empty or the written form are dropped. The entries of one written form make one word, and of two
+     * written forms that NFC makes one, the later's readings replace the earlier's. An entry without a written form, or
+     * not in UTF-8, is an Error.
      */
-    Vocabulary(const std::vector<std::string> & entries, float alpha);
+    Vocabulary(const std::vector<std::string> & entries, std::optional<float> alpha, const DefaultAlpha & default_alpha);
 
     /** The words in the order their entries first give them. */
     const std::vector<VocabularyWord> & words() const { return words_; }
@@ -70,7 +88,8 @@ private:
 
     /**
      * Where `form` ends if it is read at text[i], whose characters folded are `folded`, or 0 when it is not there
-     * (_match()).
+     * (_match()). A form is not read where it would start or end inside a run of Latin letters, or of katakana letters
+     * and the prolonged sound marks that extend them.
      */
     static size_t match(const std::vector<uint32_t> & text, const std::vector<uint32_t> & folded, size_t i, const Form & form);
 

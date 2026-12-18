@@ -67,9 +67,11 @@ WordsModel::WordsModel(const ModelFile & m)
       context_score_(m.f32("fastconformer.vocabulary.context_score")),
       depth_scaling_(m.f32("fastconformer.vocabulary.depth_scaling")),
       unk_score_(m.f32("fastconformer.vocabulary.unk_score")),
-      alpha_(m.f32("fastconformer.vocabulary.alpha")),
       speech_rms_(m.f32("fastconformer.vocabulary.speech_rms")),
-      speech_frame_(m.size("fastconformer.vocabulary.speech_frame")) {
+      speech_frame_(m.size("fastconformer.vocabulary.speech_frame")),
+      default_alpha_{m.f32("fastconformer.vocabulary.alpha"), m.u32("fastconformer.vocabulary.alpha_words"),
+                     m.f32("fastconformer.vocabulary.least_alpha"), m.u32("fastconformer.vocabulary.least_alpha_words"),
+                     m.u32("fastconformer.vocabulary.alpha_decimals")} {
     for (size_t i = 0; i < pieces_.size(); i++) id_of_.emplace(pieces_[i], (int32_t) i);
 }
 

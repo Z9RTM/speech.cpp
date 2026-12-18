@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -111,7 +112,9 @@ int main(int argc, char ** argv) {
                     const JsonValue & v = at(meta, "vocabulary");
                     std::vector<std::string> entries;
                     for (const JsonValue & word : at(v, "words").items) entries.push_back(word.text);
-                    const Vocabulary vocabulary(entries, std::stof(at(v, "alpha").text));
+                    const JsonValue & alpha = at(v, "alpha");
+                    const Vocabulary vocabulary(entries, alpha.kind == JsonValue::Kind::Null ? std::nullopt : std::optional<float>(std::stof(alpha.text)),
+                                                words->default_alpha());
                     const bool guard = at(v, "guard").boolean;
                     cases++;
                     std::printf("%s %s\n", d.filename().u8string().c_str(), w.filename().u8string().c_str());

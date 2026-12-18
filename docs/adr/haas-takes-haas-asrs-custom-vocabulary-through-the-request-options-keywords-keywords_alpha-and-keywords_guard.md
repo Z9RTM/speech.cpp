@@ -2,13 +2,19 @@
 
 ## Context
 
-Haas-ASR, the inference package of Haas-ja-v1.0's model card, transcribes with a custom vocabulary,
-`Vocabulary(words, alpha=2.0)`, which maps each word's written form ("Haas") to its readings, the spellings Haas
+Haas-ASR, the inference package of the Haas models' cards, transcribes with a custom vocabulary,
+`Vocabulary(words, alpha=None)`, which maps each word's written form ("Haas") to its readings, the spellings Haas
 writes for it ("ハース"), and `transcribe(..., vocabulary, guard=True)`. With a vocabulary it boosts the spellings'
-tokens while greedy TDT decodes, through NeMo's phrase boosting tree; decodes the same encoder output twice, without
-the words and with them, and keeps the plain text where the audio has no speech by volume; with `guard`, keeps a
-boosted change only where it holds a whole listed word; and writes each word found in the text in its written form.
+tokens while greedy TDT decodes, through NeMo's phrase boosting tree, at an alpha that, where none is given, falls with
+the number of words (`default_alpha()`); decodes the same encoder output twice, without the words and with them, and
+keeps the plain text where the audio has no speech by volume; with `guard`, keeps a boosted change only where it holds
+a whole listed word and stays within limits of length and punctuation; and writes each word found in the text in its
+written form, telling hiragana from katakana and finding a Latin or katakana word only at the bounds of its script.
 To encode a spelling as NeMo does, the C++ needs SentencePiece's normalization and piece scores.
+
+The vocabulary is Haas-ASR's, the same for every Haas model, Haas-ja-v1.0 and its dialogue fine-tune among them, and
+moves with its releases: the tree's depth scaling, the default alpha, the separators an entry takes, how a transcript
+is matched and the guard are the package's, not the model's.
 
 OpenAI's transcription takes the same input as `keywords`, an array of strings, in `POST /v1/audio/transcriptions` and
 in a Realtime session, and refuses a keyword with a line break. Its `verbose_json` answers with `words`, the timed
@@ -16,10 +22,13 @@ words that the granularity `word` asks for.
 
 ## Decision
 
+- **speech.cpp follows Haas-ASR 1.5's vocabulary for every Haas model.** A file of an earlier layout is read with 1.5's
+  settings in place of the ones it holds.
 - **Three request options under OpenAI's name, taken by a model whose file says it offers Haas-ASR's vocabulary**:
   `keywords`, a string of one keyword a line, each its written form followed, where it has readings, by "=" and the
   readings separated by commas, as `Vocabulary.parse()` takes each entry, "" boosting nothing; `keywords_alpha`,
-  `Vocabulary`'s alpha, its default from the file; and `keywords_guard`, `transcribe()`'s guard, true by default.
+  `Vocabulary`'s alpha, which has no default of its own: without it a request takes `default_alpha()` of its number of
+  words; and `keywords_guard`, `transcribe()`'s guard, true by default.
   `keywords_alpha` and `keywords_guard` without keywords are refused, since they would change nothing, and so is a
   value of blank lines alone, so that a request has keywords exactly where the value is not "".
 - **OpenAI's surfaces take OpenAI's array, the others the option's string.** `speech serve` takes `keywords[]` and a
@@ -28,14 +37,21 @@ words that the granularity `word` asks for.
 - **A recognition with keywords gives the text Haas-ASR gives**, decoding twice with the request's decoding device. Its
   text is not a decoding's tokens, so `timestamps` with keywords is refused before any work, and `verbose_json` with
   keywords answers without segments, as it answers for a model that gives no times.
-- **The file holds what the vocabulary needs**: the tree's settings, the default alpha and the threshold of speech, each
-  from Haas-ASR's code and NeMo's defaults, and the tokenizer's piece scores and normalization.
+- **The file holds what the vocabulary needs**: the tree's settings, the constants of `default_alpha()` and the
+  threshold of speech, each from Haas-ASR's code and NeMo's defaults, and the tokenizer's piece scores and
+  normalization. The guard's rules, its limits among them, compare two texts whatever model wrote them, and are code.
 - **The text is compared as Python compares it**, by the tables of Python 3.10's `unicodedata` (Unicode 13.0) that the
   library's other normalizations use. Haas-ASR runs on Python 3.11 (Unicode 14.0): a character assigned in 14.0 is
   handled as unassigned.
 
 The alternatives were turned down:
 
+- Haas-ASR's vocabulary before 1.5 for Haas-ja-v1.0 and its fine-tune, and 1.5's for the models after them. Haas-ASR
+  1.5 gives its own vocabulary to every Haas model, so its text for Haas-ja-v1.0 is 1.5's, and two vocabularies would
+  be two ports to keep.
+- A default of `keywords_alpha` from the file, 2, the alpha of up to 20 words. The information would show a default
+  that a request of more words does not run with, and a request that sets the default it shows would get another text
+  than one that sets none.
 - `words`, `words_alpha` and `words_guard`, after the flag of Haas-ASR's examples. An OpenAI client sends `keywords`
   and would have it refused while the same input went under another name, and in `/v1/audio/transcriptions` the
   request's `words` would be the vocabulary where the answer's `words` are the timed words.
@@ -55,5 +71,6 @@ The alternatives were turned down:
 ## Consequences
 
 A recognition with keywords takes the time of a second decoding and of the guard's comparison besides the encoder's one
-pass, and has no times. A keyword that holds "=" is read as a written form with readings, which OpenAI's keywords do
-not have. A word Haas writes in characters outside Unicode 13.0 can be found otherwise than Haas-ASR finds it.
+pass, and has no times. A caller that wants an alpha it can read before the request runs sets `keywords_alpha`. A
+keyword that holds "=" or "＝" is read as a written form with readings, which OpenAI's keywords do not have. A word
+Haas writes in characters outside Unicode 13.0 can be found otherwise than Haas-ASR finds it.

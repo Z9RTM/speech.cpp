@@ -205,8 +205,8 @@ def dump_requests(speech, model, dump, options=()):
     writes none, then, for a model that takes the option decoding (read with speech info --json), a request with each
     decoding other than the default and the text in the dump's folder of its name, and for one that takes the option
     keywords, a request with each vocabulary of the dump's words/ (dump.py --words) as its keywords, its keywords_alpha
-    where it is not the model's default and its keywords_guard where it is false, and the text of its meta.json; for one of
-    reference/qwen3-asr/dump.py, which keeps each request in a folder of its own, auto, forced, auto-prompt and
+    where the vocabulary gives one, since the option has no default of its own, its keywords_guard where it is false,
+    and the text of its meta.json; for one of reference/qwen3-asr/dump.py, which keeps each request in a folder of its own, auto, forced, auto-prompt and
     forced-prompt, the forced language given by the tag of general.languages whose name qwen3-asr.language_names gives
     (read with speech info --json --meta), the prompt by its text, and the language qwen-asr parsed by its tag, or
     none; for one of reference/cohere-transcribe/dump.py, whose meta.json holds its language, or null for auto, and its
@@ -296,7 +296,7 @@ def dump_requests(speech, model, dump, options=()):
                 dumped = json.load(f)
             v = dumped["vocabulary"]
             members = {"keywords": "\n".join(v["words"])}
-            if v["alpha"] != takes["keywords_alpha"]["default"]:
+            if v["alpha"] is not None:
                 members["keywords_alpha"] = v["alpha"]
             if not v["guard"]:
                 members["keywords_guard"] = False

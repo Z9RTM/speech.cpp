@@ -1,17 +1,17 @@
 [project]
 name = "speech-cpp-fastconformer-haas-reference"
 version = "0"
-description = "Runs Third Intelligence's Haas, a FastConformer whose prediction network runs on flash-linear-attention's Triton kernels, to dump reference tensors and convert its weights to GGUF, on Linux with a CUDA GPU"
+description = "Runs Third Intelligence's Haas through Haas-ASR, whose Kimi Delta Attention runs in PyTorch on the CPU, to dump reference tensors and convert its weights to GGUF"
 requires-python = ">=3.11,<3.12"
 dependencies = [
   # The inference package of the model card, whose KDATransducerDecoder the checkpoint's configuration names; it pins
   # NeMo below 2.8 and flash-linear-attention 0.5.2, and refuses any other release of the latter.
-  "haas-asr @ git+https://github.com/third-intelligence/Haas-ASR.git@e72638b6e352010c800ffd550af3a51b29e3dbb1",
+  "haas-asr @ git+https://github.com/third-intelligence/Haas-ASR.git@e2f2f77d21e7541251854d061f795fb8be4999ea",
   # The versions of Haas-ASR's own uv.lock at that commit, the ones it was tested with.
   "nemo-toolkit[asr]==2.7.3",
   "flash-linear-attention==0.5.2",
   "torch==2.14.0",
-  "triton==3.8.0",
+  "triton==3.8.0; sys_platform == 'linux'",
   "lightning==2.4.0",
   "numpy",
   "soundfile",
@@ -20,13 +20,13 @@ dependencies = [
 
 [tool.uv]
 package = false
-# fla's kernels need Triton, which runs on Linux with a CUDA GPU alone.
-environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+# macOS on arm64, where the scripts run, and Linux on x86_64, where fla's kernels run on a CUDA GPU.
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'", "sys_platform == 'linux' and platform_machine == 'x86_64'"]
 # Haas-ASR's overrides at that commit, above the pins in NeMo 2.7.3's and Lightning 2.4.0's metadata, with
 # Transformers at the version of its lock, which an override alone can pin.
 override-dependencies = [
   "fsspec[http]>=2026.6.0",
-  "hydra-core>=1.3.6",
+  "hydra-core>=1.3.8",
   "packaging>=26.3",
   "transformers==5.20.2",
   "virtualenv>=21.14.9",

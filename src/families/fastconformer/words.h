@@ -31,7 +31,7 @@ struct WordsText {
 
 /**
  * What a file of fastconformer.vocabulary.kind haas-asr holds for Haas-ASR's custom vocabulary: the tokenizer's
- * encoding, the tree's settings, the default alpha and has_speech()'s threshold and frame.
+ * encoding, the tree's settings, default_alpha()'s constants and has_speech()'s threshold and frame.
  */
 class WordsModel {
 public:
@@ -61,7 +61,8 @@ public:
     WordsText recognize(Recognizer & recognizer, const Vocabulary & vocabulary, bool guard, const std::vector<float> & samples,
                         const std::vector<float> & projected, const std::string & name, DecodeOn on, const DecodingProgress & progress) const;
 
-    float alpha() const { return alpha_; }
+    /** The alpha of a vocabulary whose request gives none, by its number of words. */
+    const DefaultAlpha & default_alpha() const { return default_alpha_; }
     float speech_rms() const { return speech_rms_; }
     int speech_frame() const { return speech_frame_; }
 
@@ -73,8 +74,9 @@ private:
     std::vector<std::string> pieces_;
     std::map<std::string, int32_t> id_of_;
     double context_score_, depth_scaling_;
-    float unk_score_, alpha_, speech_rms_;
+    float unk_score_, speech_rms_;
     int speech_frame_;
+    DefaultAlpha default_alpha_;
 };
 
 }  // namespace fastconformer

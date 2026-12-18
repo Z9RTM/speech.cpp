@@ -498,8 +498,10 @@ typedef enum speech_option {
      */
     SPEECH_OPT_KEYWORDS = 60,
     /**
-     * "keywords_alpha", a number above 0: how strongly the decoding boosts the keywords, Haas-ASR's alpha. Setting it
-     * without keywords is refused when the request runs.
+     * "keywords_alpha", a number above 0: how strongly the decoding boosts the keywords, Haas-ASR's alpha. It has no
+     * default of its own: without it a request takes Haas-ASR's alpha for the number of keywords, which falls as they grow,
+     * from 2 for 20 keywords or fewer to 1.25 for 500 or more with Haas-ja-v1.0. Setting it without keywords is refused
+     * when the request runs.
      */
     SPEECH_OPT_KEYWORDS_ALPHA = 61,
     /**
@@ -901,8 +903,9 @@ SPEECH_API int speech_model_info_option_steers(const speech_model_info * info, s
 
 /**
  * Whether `option` has a default that the model uses when a request does not set it (1). An option without one is
- * required (voice), drawn by the library when it is not set (seed), or without effect until it is set (seconds,
- * max_seconds).
+ * required (voice), drawn by the library when it is not set (seed), without effect until it is set (seconds,
+ * max_seconds), or given by the rest of the request where it is not set (spkcache_len by streaming_mode,
+ * keywords_alpha by keywords).
  */
 SPEECH_API int speech_model_info_option_has_default(const speech_model_info * info, speech_option option);
 

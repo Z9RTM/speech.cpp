@@ -1,8 +1,9 @@
 // Checks the port of Haas-ASR's custom vocabulary against Haas-ASR itself on the cases of
-// reference/fastconformer/vocabulary_cases.py: the words, readings and spellings each vocabulary's entries make and the
-// entries refused, spellings() of a word, the words find() finds in each transcript and the text format() writes,
-// difflib.SequenceMatcher's opcodes and guarded() of texts decoded without and with a vocabulary, and has_speech() of
-// signals at and just under the loudness they are given. It prints how many cases of each kind give what Haas-ASR
+// reference/fastconformer/vocabulary_cases.py: default_alpha() of each number of words from its constants, the words,
+// readings, spellings and alpha each vocabulary's entries make and the entries refused, spellings() of a word, the
+// words find() finds in each transcript and the text format() writes, difflib.SequenceMatcher's opcodes and guarded()
+// of texts decoded without and with a vocabulary, and has_speech() of signals at and just under the loudness they are
+// given. It prints how many cases of each kind give what Haas-ASR
 // gives, and the first that do not.
 //
 // usage: fastconformer-vocabulary-check <vocabulary-cases.json>
@@ -188,15 +189,27 @@ int main(int argc, char ** argv) {
     }
     try {
         const JsonValue cases = parse_json(read_file(args[1]));
-        Tally words{"words"}, refused{"refused"}, spelled{"spellings"}, finds{"find"}, formats{"format"}, ops{"opcodes"},
+        Tally alphas{"alpha"}, words{"words"}, refused{"refused"}, spelled{"spellings"}, finds{"find"}, formats{"format"}, ops{"opcodes"},
             guards{"guarded"}, speech{"has_speech"};
+
+        const JsonValue & d = member(cases, "default_alpha");
+        const DefaultAlpha default_alpha{std::strtod(member(d, "alpha").text.c_str(), nullptr), (uint32_t) integer(member(d, "alpha_words")),
+                                         std::strtod(member(d, "least_alpha").text.c_str(), nullptr), (uint32_t) integer(member(d, "least_alpha_words")),
+                                         (uint32_t) integer(member(d, "alpha_decimals"))};
+        for (const JsonValue & c : member(d, "alphas").items) {
+            const size_t n = integer(c.items.at(0));
+            const double want = std::strtod(c.items.at(1).text.c_str(), nullptr), got = default_alpha(n);
+            count(alphas, got == want, std::to_string(n) + " words: want " + c.items.at(1).text + ", got " + std::to_string(got));
+        }
 
         std::vector<std::unique_ptr<Vocabulary>> vocabularies;
         for (const JsonValue & c : member(cases, "vocabularies").items) {
             const std::vector<std::string> entries = strings(member(c, "entries"));
-            const float alpha = std::strtof(member(c, "alpha").text.c_str(), nullptr);
+            const JsonValue & given = member(c, "alpha");
+            const std::optional<float> alpha = given.kind == JsonValue::Kind::Null ? std::nullopt : std::optional<float>(std::strtof(given.text.c_str(), nullptr));
+            const float want_alpha = std::strtof(member(c, "vocabulary_alpha").text.c_str(), nullptr);
             try {
-                vocabularies.push_back(std::make_unique<Vocabulary>(entries, alpha));
+                vocabularies.push_back(std::make_unique<Vocabulary>(entries, alpha, default_alpha));
             } catch (const Error & e) {
                 vocabularies.push_back(nullptr);
                 count(words, false, listed(entries) + ": refused, " + e.what());
@@ -205,9 +218,10 @@ int main(int argc, char ** argv) {
             const Vocabulary & v = *vocabularies.back();
             const std::vector<VocabularyWord> want_words = words_of(member(c, "words"));
             const std::vector<std::string> want_spellings = strings(member(c, "spellings"));
-            count(words, same(v.words(), want_words) && v.spellings() == want_spellings && v.alpha() == alpha,
-                  listed(entries) + ": want words " + listed(want_words) + " spelled " + listed(want_spellings) + ", got " + listed(v.words()) +
-                      " spelled " + listed(v.spellings()));
+            count(words, same(v.words(), want_words) && v.spellings() == want_spellings && v.alpha() == want_alpha,
+                  listed(entries) + ": want words " + listed(want_words) + " spelled " + listed(want_spellings) + " at alpha " +
+                      std::to_string(want_alpha) + ", got " + listed(v.words()) + " spelled " + listed(v.spellings()) + " at alpha " +
+                      std::to_string(v.alpha()));
             for (const JsonValue & t : member(c, "transcripts").items) {
                 const std::string & text = member(t, "text").text;
                 const std::vector<FoundWord> want = found_of(member(t, "find"));
@@ -224,7 +238,7 @@ int main(int argc, char ** argv) {
             const std::vector<std::string> entries = strings(c);
             bool agree = false;
             try {
-                Vocabulary v(entries, 2.0f);
+                Vocabulary v(entries, std::nullopt, default_alpha);
             } catch (const Error & e) {
                 agree = e.fault() == Fault::InvalidArgument;
             }
@@ -264,7 +278,7 @@ int main(int argc, char ** argv) {
         }
 
         size_t agree = 0, total = 0;
-        for (const Tally * t : {&words, &refused, &spelled, &finds, &formats, &ops, &guards, &speech}) {
+        for (const Tally * t : {&alphas, &words, &refused, &spelled, &finds, &formats, &ops, &guards, &speech}) {
             std::printf("%-10s %zu of %zu as Haas-ASR gives them\n", t->kind, t->agree, t->total);
             agree += t->agree;
             total += t->total;

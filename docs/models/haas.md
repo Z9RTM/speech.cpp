@@ -42,11 +42,14 @@ Both Haas models take the custom vocabulary of Haas's Python package, Haas-ASR. 
 rarely heard in training in `keywords`, and it then recognizes them more often and writes them as given:
 
 - The decoding boosts each keyword's readings and written form. The text then writes each keyword it holds in its
-  written form, whether the model wrote it in hiragana or katakana, full-width or not, and in any case or spacing. The
-  result is Haas-ASR's text for the same words.
+  written form, full-width or not, and in any case or spacing. A reading in hiragana is found in hiragana or katakana,
+  and one in katakana in katakana alone, so that `ニモ` is not found in `にも`. A keyword in Latin letters or katakana is
+  not found inside a longer word of its script: `ラフ` is not found in `グラフ`. The result is Haas-ASR's text for the
+  same words.
 - Boosting can also change text where no listed word was said. As in Haas-ASR, audio without speech is not boosted, and
-  `keywords_guard` keeps a change only where it holds a whole keyword. List only the keywords you need: each adds a
-  small chance that a word is written where it was not said.
+  `keywords_guard` keeps a change only where it holds a whole keyword and replaces about as much speech as the keyword
+  says. The more keywords a request lists, the less each is boosted by default. List only the keywords you need: each
+  adds a small chance that a word is written where it was not said.
 - A recognition with keywords gives its text alone, without times.
 - Over HTTP, OpenAI's `keywords` array carries one keyword with its readings in each string
   ([server.md](../server.md)).
@@ -61,8 +64,8 @@ use one.
 | `language` | `auto` | `ja` or `auto`. The model is not told it; it is only checked |
 | `timestamps` | false | add the tokens and segments with their times in seconds. A segment ends at a full stop, a question mark or an exclamation mark. Refused with `keywords` |
 | `decode_on_cpu` | true for Q8_0 and K-quant files, false for F16 and F32 | for a model on a GPU, decode on the CPU (true) or on the GPU (false). A model on the CPU decodes there either way |
-| `keywords` | `""` | the custom vocabulary, one keyword a line: its written form, then `=` and the readings Haas would write for it, usually in kana (`Haas=ハース,ハウス`). A keyword Haas already writes as listed needs no readings (`AIモデル`) |
-| `keywords_alpha` | 2 | how strongly the keywords are boosted. Larger fixes more missed words and writes more words where they were not said |
+| `keywords` | `""` | the custom vocabulary, one keyword a line: its written form, then `=` and the readings Haas would write for it, usually in kana, separated by commas (`Haas=ハース,ハウス`). `＝`, `、` and `，` work as `=` and `,`. A keyword Haas already writes as listed needs no readings (`AIモデル`) |
+| `keywords_alpha` | 2 for up to 20 keywords, falling to 1.25 at 500 | how strongly the keywords are boosted. Larger fixes more missed words and writes more words where they were not said |
 | `keywords_guard` | true | also decode without the keywords, and keep a change the keywords made only where it holds a whole keyword |
 
 ## Accuracy
@@ -73,6 +76,7 @@ Every stage is checked against NeMo's tensors on utterances of FLEURS' test spli
 |---|---|
 | `haas-ja-v1.0`, 5 ja_jp utterances, 6 to 26 s, two of them with characters it writes from their bytes, on the CPU in F32 and F16 and on Metal | NeMo's text on all five |
 | `haas-ja-v1.0-dialogue`, 11 ja_jp utterances, 6 to 26 s, on the CPU in F32 and on Metal | NeMo's text on all eleven |
+| `haas-ja-v1.0` with keywords, 11 ja_jp utterances, 6 to 26 s, each with 5 vocabularies of names and terms, on the CPU in F32 and on Metal | Haas-ASR's text on all 55 |
 
 The times of tokens and segments are NeMo's exactly with F32 weights, and with F16 weights decoding on Metal. Decoding
 on the CPU with F16 weights, a token can fall one frame (80 ms) from NeMo's where two frames score almost the same.

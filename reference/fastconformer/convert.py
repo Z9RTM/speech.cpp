@@ -5,7 +5,7 @@ usage: uv run python convert.py <model> <out dir>
 
 Writes parakeet-tdt_ctc-0.6B-ja-F32.gguf, parakeet-tdt-0.6B-v3-F32.gguf, reazonspeech-nemo-619M-v2-F32.gguf,
 Haas-616M-ja-v1.0-F32.gguf, nemotron-3.5-asr-streaming-0.6B-F32.gguf, KLab-ASR-<size>-v1.0-F32.gguf or the file of a
-fine-tune of one of them, named under GGUF's naming convention, in layout 7: the frontend's window and mel filterbank,
+fine-tune of one of them, named under GGUF's naming convention, in layout 8: the frontend's window and mel filterbank,
 the silence the model hears around its audio, the subsampling, the conformer layers, the prediction network, LSTM layers or Haas's Kimi Delta Attention layers, and
 the joint, or a CTC checkpoint's head, with the SentencePiece pieces the token ids name and which of them stand for
 bytes, the settings of the decoding transcribe() runs (greedy TDT's durations and limit, the beam and length of RNN-T's
@@ -36,12 +36,12 @@ from nemo.collections.asr.parts.preprocessing import features
 from nemo.collections.asr.parts.submodules import multi_head_attention
 from sentencepiece import sentencepiece_model_pb2
 
-from pins import CHUNK_FRAMES, MODELS, STREAMING_MODELS, restore
+from pins import CHUNK_FRAMES, MODELS, STREAMING_MODELS, default_alpha_settings, restore
 
 ARCH = "fastconformer"
 # Each layout this converter has written, with the first release of speech.cpp whose reader takes it; it writes the
 # last.
-RELEASES = {1: "0.7.0", 2: "0.8.0", 3: "0.9.3", 4: "0.9.4", 5: "0.11.4", 6: "0.17.0", 7: "0.18.0"}
+RELEASES = {1: "0.7.0", 2: "0.8.0", 3: "0.9.3", 4: "0.9.4", 5: "0.11.4", 6: "0.17.0", 7: "0.18.0", 8: "0.20.0"}
 LAYOUT = max(RELEASES)
 # The ISO 639 two-letter codes of the languages each checkpoint transcribes, from its model card, which requests give as
 # BCP 47 tags. None of the offline checkpoints takes a language: parakeet-tdt-0.6b-v3 finds the language of the audio
@@ -261,24 +261,26 @@ else:
         # LSTMDropout is the plain LSTM rnn() makes without a normalization; its dropout is off in evaluation.
         assert network.lstm.proj_size == 0 and network.lstm.bias and not network.lstm.bidirectional
     else:
-        # Haas's KDATransducerDecoder: pre-norm residual blocks of fla's KimiDeltaAttention with nn.LayerNorm, the blank
-        # as the embedding's padding and no normalization of its own. Each layer as the C++ computes it: short
-        # convolutions of q, k and v with a SiLU and no bias, a gate without a lower bound and beta through a sigmoid in
-        # the kernel, as many value heads as heads, values as wide as keys, and an output norm gated by a sigmoid.
+        # Haas's KDATransducerDecoder: pre-norm residual blocks of KimiDeltaAttention with nn.LayerNorm, the blank as the
+        # embedding's padding and no normalization of its own, whose layers restore() makes Haas-ASR's TorchKDALayer, its
+        # PyTorch layer of fla's KimiDeltaAttention with the same weights, which refuses safe_gate itself and whose short
+        # convolutions always apply a SiLU. Each layer as the C++ computes it: short convolutions of q, k and v with a SiLU
+        # and no bias, a gate without a lower bound and beta through a sigmoid in the kernel, as many value heads as heads,
+        # values as wide as keys, and an output norm gated by a sigmoid.
         assert type(dec).__name__ == "KDATransducerDecoder" and cfg.decoder.get("normalization_mode") is None
         assert len(network.layers) == len(network.norms) == dec.pred_rnn_layers
         first = network.layers[0]
         for layer, norm in zip(network.layers, network.norms):
-            assert type(layer).__name__ == "KimiDeltaAttention" and layer.use_short_conv and not layer.conv_bias
-            assert not layer.allow_neg_eigval and not layer.safe_gate and layer.lower_bound is None
-            assert layer.num_v_heads == layer.num_heads and layer.head_v_dim == layer.head_k_dim == layer.head_dim
+            assert type(layer).__name__ == "TorchKDALayer" and layer.use_short_conv and not layer.conv_bias
+            assert not layer.allow_neg_eigval and layer.lower_bound is None
+            assert layer.num_v_heads == layer.num_heads and layer.head_v_dim == layer.head_k_dim
             assert layer.f_proj[0].out_features == layer.g_proj[0].out_features == layer.head_v_dim
             assert layer.f_proj[0].bias is None and layer.f_proj[1].bias is None and layer.g_proj[0].bias is None
             assert layer.g_proj[1].bias is not None and layer.b_proj.bias is None and layer.o_proj.bias is None
-            assert all(c.activation == "silu" and c.bias is None for c in (layer.q_conv1d, layer.k_conv1d, layer.v_conv1d))
+            assert all(c.bias is None for c in (layer.q_conv1d, layer.k_conv1d, layer.v_conv1d))
             assert layer.o_norm.activation == "sigmoid" and layer.o_norm.weight is not None and layer.o_norm.bias is None
-            assert (layer.num_heads, layer.head_dim, layer.conv_size, layer.o_norm.eps) == (
-                first.num_heads, first.head_dim, first.conv_size, first.o_norm.eps)
+            assert (layer.num_heads, layer.head_k_dim, layer.conv_size, layer.o_norm.eps) == (
+                first.num_heads, first.head_k_dim, first.conv_size, first.o_norm.eps)
             assert type(norm) is torch.nn.LayerNorm and norm.elementwise_affine and norm.eps == network.norms[0].eps
         assert network.final_norm is None or (type(network.final_norm) is torch.nn.LayerNorm and network.final_norm.eps == network.norms[0].eps)
     assert not dec.is_adapter_available() and not joint.is_adapter_available()
@@ -387,9 +389,11 @@ if not ctc and prediction == "kda":
     # The epsilon of the blocks' layer norms and of the final one, and of the output norm of each KDA layer.
     w.add_float32("fastconformer.decoder.kda.norm_eps", float(network.norms[0].eps))
     w.add_float32("fastconformer.decoder.kda.gate_norm_eps", float(first.o_norm.eps))
-    # The epsilon under the square root of fused_recurrent_kda_fwd_kernel's normalization of q and k
-    # (fla/ops/kda/fused_recurrent.py), a literal of the kernel: b_q / tl.sqrt(tl.sum(b_q * b_q) + 1e-6).
-    w.add_float32("fastconformer.decoder.kda.qk_norm_eps", 1e-6)
+    # The epsilon under the square root of the normalization of q and k: QK_L2NORM_EPS of TorchKDALayer, a literal of
+    # fla's fused_recurrent_kda_fwd_kernel (fla/ops/kda/fused_recurrent.py): b_q / tl.sqrt(tl.sum(b_q * b_q) + 1e-6).
+    from haas_asr import _kda_torch
+
+    w.add_float32("fastconformer.decoder.kda.qk_norm_eps", float(_kda_torch.QK_L2NORM_EPS))
     w.add_bool("fastconformer.decoder.kda.final_norm", network.final_norm is not None)
 if decoder == "tdt":
     add_array("fastconformer.decoder.tdt.durations", durations, GGUFValueType.INT32)
@@ -430,10 +434,7 @@ add_array("fastconformer.tokenizer.punctuation", sorted(decoding.supported_punct
 vocabulary = "haas-asr" if pin.get("environment") == "haas" else "none"
 w.add_string("fastconformer.vocabulary.kind", vocabulary)
 if vocabulary == "haas-asr":
-    import inspect
-
     from haas_asr import boosting
-    from haas_asr.vocabulary import Vocabulary
     from nemo.collections.asr.parts.context_biasing.boosting_graph_batched import BoostingTreeModelConfig
 
     # SentencePiece's encoding of a BPE model: the pieces' scores rank the merges, after the normalizer's precompiled
@@ -455,8 +456,13 @@ if vocabulary == "haas-asr":
     w.add_float32("fastconformer.vocabulary.context_score", float(boosting.CONTEXT_SCORE))
     w.add_float32("fastconformer.vocabulary.depth_scaling", float(boosting.DEPTH_SCALING))
     w.add_float32("fastconformer.vocabulary.unk_score", float(defaults.unk_score))
-    # Vocabulary's boosting strength when none is given.
-    w.add_float32("fastconformer.vocabulary.alpha", float(inspect.signature(Vocabulary).parameters["alpha"].default))
+    # Vocabulary's boosting strength when none is given, default_alpha() of the number of words.
+    alpha = default_alpha_settings()
+    w.add_float32("fastconformer.vocabulary.alpha", alpha["alpha"])
+    w.add_uint32("fastconformer.vocabulary.alpha_words", alpha["alpha_words"])
+    w.add_float32("fastconformer.vocabulary.least_alpha", alpha["least_alpha"])
+    w.add_uint32("fastconformer.vocabulary.least_alpha_words", alpha["least_alpha_words"])
+    w.add_uint32("fastconformer.vocabulary.alpha_decimals", alpha["alpha_decimals"])
     # has_speech(): audio of which no frame of speech_frame samples is speech_rms loud is not boosted.
     w.add_float32("fastconformer.vocabulary.speech_rms", float(boosting.SPEECH_RMS))
     w.add_uint32("fastconformer.vocabulary.speech_frame", int(boosting.SPEECH_FRAME))
@@ -468,7 +474,6 @@ tags = [i for i, p in enumerate(proto.pieces) if LANGUAGE_TAG.fullmatch(p.piece)
 assert not prompted or {proto.pieces[i].piece[1:-1] for i in tags} >= set(locales)
 add_array("fastconformer.tokenizer.language_tags", tags, GGUFValueType.INT32)
 
-# Haas's prediction network is on the GPU (pins.py).
 sd = {k: v.detach().float().cpu().numpy() for k, v in model.state_dict().items()}
 
 

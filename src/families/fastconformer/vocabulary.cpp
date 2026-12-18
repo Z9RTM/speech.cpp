@@ -1,6 +1,7 @@
 #include "vocabulary.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -55,12 +56,11 @@ Text katakana(Text text) {
 Text lower(uint32_t c) { return python_lower({c}); }
 
 /**
- * One character as matching compares it (_fold()): hiragana as katakana, full-width ASCII as ASCII, the ideographic
- * space as a space, and in lower case where that is one character, so that positions in folded text are positions in
- * the text.
+ * One character as matching compares it (_fold()): full-width ASCII as ASCII, the ideographic space as a space, and in
+ * lower case where that is one character, so that positions in folded text are positions in the text. Hiragana and
+ * katakana stay apart.
  */
 uint32_t fold(uint32_t c) {
-    if (hiragana(c)) return c + 0x60;
     if (c >= 0xFF01 && c <= 0xFF5E) c -= 0xFEE0;
     if (c == 0x3000) return ' ';
     const Text l = lower(c);
@@ -79,6 +79,30 @@ bool latin(uint32_t c) {
 }
 
 constexpr uint32_t kLatin = 0x110000, kDigit = 0x110001, kKana = 0x110002, kKanji = 0x110003;
+
+/** Whether a folded character is a katakana letter, from ァ to ヺ (_katakana_letter()). */
+bool katakana_letter(uint32_t c) { return c >= 0x30A1 && c <= 0x30FA; }
+
+/** The prolonged sound mark ー. */
+constexpr uint32_t kProlonged = 0x30FC;
+
+/** Whether a folded character can go on a katakana word: a katakana letter or ー (_katakana_cont()). */
+bool katakana_cont(uint32_t c) { return katakana_letter(c) || c == kProlonged; }
+
+/**
+ * Whether folded[i] is a katakana letter, or a ー after the ones before it that extends one, rather than hiragana as in
+ * えー (_katakana_base()).
+ */
+bool katakana_base(const std::vector<uint32_t> & folded, size_t i) {
+    size_t at = i + 1;
+    while (at > 0 && folded[at - 1] == kProlonged) at--;
+    return at > 0 && katakana_letter(folded[at - 1]);
+}
+
+/** Whether every character is in the hiragana and katakana blocks, as an empty text is. */
+bool all_kana(const std::vector<uint32_t> & text) {
+    return std::all_of(text.begin(), text.end(), [](uint32_t c) { return c >= 0x3040 && c <= 0x30FF; });
+}
 
 /**
  * The script of a character as _script() tells it: one number past the code points for each of Latin, the digits, kana
@@ -103,9 +127,8 @@ std::vector<Text> spelled(const Text & text, const std::vector<Text> & readings)
         if (std::find(out.begin(), out.end(), l) == out.end()) out.push_back(std::move(l));
     };
     for (const Text & reading : readings) {
-        const bool kana = std::all_of(reading.begin(), reading.end(), [](uint32_t c) { return c >= 0x3040 && c <= 0x30FF; });
         add(reading);
-        add(kana ? katakana(reading) : reading);
+        add(all_kana(reading) ? katakana(reading) : reading);
     }
     add(text);
     return out;
@@ -117,13 +140,19 @@ struct Word {
     std::vector<Text> readings;
 };
 
+/** Whether a character separates an entry's written form from its readings: "=" or the full-width "＝". */
+bool entry_separator(uint32_t c) { return c == '=' || c == 0xFF1D; }
+
+/** Whether a character separates two readings: ",", "、" or the full-width "，". */
+bool reading_separator(uint32_t c) { return c == ',' || c == 0x3001 || c == 0xFF0C; }
+
 /** The readings of each written form of `entries`, stripped, in the order the forms first come (Vocabulary.parse()). */
 std::vector<Word> parsed(const std::vector<std::string> & entries) {
     std::vector<Word> words;
     std::map<Text, size_t> word_at;
     for (const std::string & entry : entries) {
         const Text e = word_code_points(entry);
-        const auto equals = std::find(e.begin(), e.end(), (uint32_t) '=');
+        const auto equals = std::find_if(e.begin(), e.end(), entry_separator);
         const Text written = strip(Text(e.begin(), equals));
         if (written.empty()) {
             throw Error(Fault::InvalidArgument,
@@ -131,11 +160,12 @@ std::vector<Word> parsed(const std::vector<std::string> & entries) {
         }
         const auto [at, added] = word_at.emplace(written, words.size());
         if (added) words.push_back({written, {}});
+        if (equals == e.end()) continue;
         std::vector<Text> & readings = words[at->second].readings;
-        // str.split(","): what follows the "=" is one empty reading where nothing does.
+        // re.split(): what follows the separator is one empty reading where nothing does.
         Text reading;
-        for (auto c = equals == e.end() ? e.end() : equals + 1; c != e.end(); ++c) {
-            if (*c == ',') {
+        for (auto c = equals + 1; c != e.end(); ++c) {
+            if (reading_separator(*c)) {
                 readings.push_back(reading);
                 reading.clear();
             } else {
@@ -173,6 +203,15 @@ std::vector<Word> cleaned(const std::vector<Word> & words) {
 
 }  // namespace
 
+double DefaultAlpha::operator()(size_t words) const {
+    if (words <= alpha_words) return alpha;
+    const double t = std::log((double) words / alpha_words) / std::log((double) least_alpha_words / alpha_words);
+    const double raw = std::max(least_alpha, alpha - (alpha - least_alpha) * std::min(t, 1.0));
+    double scale = 1;
+    for (uint32_t d = 0; d < decimals; d++) scale *= 10;
+    return std::floor(raw * scale + 0.5) / scale;
+}
+
 Vocabulary::Form Vocabulary::form(const Text & spelling, const std::string & write) {
     Form f;
     f.write = write;
@@ -188,8 +227,9 @@ Vocabulary::Form Vocabulary::form(const Text & spelling, const std::string & wri
     return f;
 }
 
-Vocabulary::Vocabulary(const std::vector<std::string> & entries, float alpha) : alpha_(alpha) {
+Vocabulary::Vocabulary(const std::vector<std::string> & entries, std::optional<float> alpha, const DefaultAlpha & default_alpha) {
     const std::vector<Word> words = cleaned(parsed(entries));
+    alpha_ = alpha ? *alpha : (float) default_alpha(words.size());
     std::vector<Text> spellings;
     for (const Word & word : words) {
         VocabularyWord w{encode_utf8(word.text), {}};
@@ -214,9 +254,15 @@ Vocabulary::Vocabulary(const std::vector<std::string> & entries, float alpha) : 
             forms[at->second] = std::move(f);
         }
     };
+    // _match_spellings(): each reading and the written form, and after one of kana that holds hiragana its katakana, so
+    // that a hiragana reading matches either kana and a katakana one katakana alone.
+    const auto add_matched = [&add](const Text & spelling, const std::string & write) {
+        add(spelling, write);
+        if (all_kana(spelling) && katakana(spelling) != spelling) add(katakana(spelling), write);
+    };
     for (size_t w = 0; w < words.size(); w++) {
-        for (const Text & r : words[w].readings) add(r, words_[w].text);
-        add(words[w].text, words_[w].text);
+        for (const Text & r : words[w].readings) add_matched(r, words_[w].text);
+        add_matched(words[w].text, words_[w].text);
     }
     std::stable_sort(forms.begin(), forms.end(), [](const Form & a, const Form & b) { return a.chars.size() > b.chars.size(); });
     for (Form & f : forms) forms_[f.chars.front()].push_back(std::move(f));
@@ -224,6 +270,7 @@ Vocabulary::Vocabulary(const std::vector<std::string> & entries, float alpha) : 
 
 size_t Vocabulary::match(const Text & text, const Text & folded, size_t i, const Form & form) {
     if (latin(form.chars.front()) && i > 0 && latin(folded[i - 1])) return 0;
+    if (katakana_letter(form.chars.front()) && i > 0 && katakana_base(folded, i - 1)) return 0;
     size_t j = i;
     for (size_t k = 0; k < form.chars.size(); k++) {
         if (form.gaps.count(k)) {
@@ -233,6 +280,7 @@ size_t Vocabulary::match(const Text & text, const Text & folded, size_t i, const
         j++;
     }
     if (latin(form.chars.back()) && j < text.size() && latin(folded[j])) return 0;
+    if (katakana_base(folded, j - 1) && j < text.size() && katakana_cont(folded[j])) return 0;
     return j;
 }
 

@@ -1,19 +1,21 @@
 """Writes <out dir>/vocabulary-cases.json, the cases checks/fastconformer/fastconformer-vocabulary-check compares the
 port of Haas-ASR's custom vocabulary (src/families/fastconformer/vocabulary.cpp and guard.cpp) with: what Haas-ASR's own
-Vocabulary, spellings(), guarded() and has_speech() give.
+Vocabulary, default_alpha(), spellings(), guarded() and has_speech() give.
 
-usage: uv run python vocabulary_cases.py <Haas-ASR checkout> <out dir>
+usage: uv run --project haas python vocabulary_cases.py <out dir>
 
-The checkout is of the commit haas/pyproject.toml pins. Its src/haas_asr/vocabulary.py and boosting.py are imported by
-path, with audio.py, which boosting.py imports, and without the package's __init__.py, which imports NeMo; boosting.py
-imports NeMo only inside functions this script does not call. The texts hold characters of Unicode 13.0 alone, none of
-those whose case or digits Python 3.10, whose tables the port has, and 3.11, which runs this, tell apart.
+Haas-ASR is the package of the environment of haas/, at the commit haas/pyproject.toml pins. The texts hold characters
+of Unicode 13.0 alone, none of those whose case or digits Python 3.10, whose tables the port has, and 3.11, which runs
+this, tell apart.
 
 The file holds one JSON object:
 
   frame, rms     has_speech()'s frame and loudness, SPEECH_FRAME and SPEECH_RMS
-  vocabularies   entries as Vocabulary.parse() reads them and an alpha, the words, readings and spellings of the
-                 Vocabulary they make, and transcripts with what its find() and format() give of each
+  default_alpha  default_alpha()'s constants, as the converter writes them (pins.default_alpha_settings()), and
+                 [words, default_alpha(words)] for every number of words up to 2000 in alphas
+  vocabularies   entries as Vocabulary.parse() reads them and an alpha, or null for the default, the words, readings,
+                 spellings and alpha of the Vocabulary they make, and transcripts with what its find() and format()
+                 give of each
   refused        entries Vocabulary refuses with a ValueError
   spellings      a written form and readings, and spellings() of them
   guarded        a vocabulary (its index in vocabularies), texts decoded without and with it, the opcodes of
@@ -23,37 +25,24 @@ The file holds one JSON object:
 The cases are those of Haas-ASR's tests/test_vocabulary.py, asserted to give the tests' values; vocabularies of
 Japanese names and terms, ASCII, full-width and spaced words, mixed scripts, Greek, U+0130 and combining marks, with
 duplicates, readings that are the written form and empty readings, and transcripts that write their words in the other
-kana, width or case and with spaces; pairs of random texts over small alphabets, for SequenceMatcher's ties and long
-equal runs; and signals whose loudest frame is just at or just under the loudness, of lengths around a frame's end.
+kana, width or case and with spaces; the separators ＝, 、 and ，; written forms and readings in hiragana, katakana and
+both, found or not at the edges of katakana words, with ー after hiragana and after katakana; vocabularies of 1 to
+1000 words without an alpha; pairs of texts at and past each of the guard's limits, with clause punctuation inside and
+at the edges and between digits; pairs of random texts over small alphabets, for SequenceMatcher's ties and long equal
+runs; and signals whose loudest frame is just at or just under the loudness, of lengths around a frame's end.
 """
 
 import difflib
-import importlib.util
 import json
 import os
 import random
 import sys
-import types
 
 import numpy as np
+from haas_asr import boosting, vocabulary
+from haas_asr.vocabulary import Vocabulary, default_alpha
 
-
-def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-src = os.path.join(sys.argv[1], "src", "haas_asr")
-# boosting.py imports haas_asr.audio and haas_asr.vocabulary, which are found under these names beneath a package
-# that runs no code of its own.
-sys.modules["haas_asr"] = types.ModuleType("haas_asr")
-load("haas_asr.audio", os.path.join(src, "audio.py"))
-vocabulary = load("haas_asr.vocabulary", os.path.join(src, "vocabulary.py"))
-boosting = load("haas_asr.boosting", os.path.join(src, "boosting.py"))
-Vocabulary = vocabulary.Vocabulary
+from pins import default_alpha_settings
 
 rng = random.Random(0)
 vocabularies, refused, spellings, guarded, speech = [], [], [], [], []
@@ -106,6 +95,7 @@ def add_vocabulary(entries, texts=(), alpha=2.0, random_texts=30):
         "alpha": alpha,
         "words": [[text, list(readings)] for text, readings in v.words.items()],
         "spellings": list(v.spellings),
+        "vocabulary_alpha": v.alpha,
         "transcripts": [{"text": t, "find": [list(f) for f in v.find(t)], "format": v.format(t)} for t in texts],
     })
     return len(vocabularies) - 1, v
@@ -147,24 +137,64 @@ assert v.words == {"Haas": ("ハース",), "有難う": ("ありがとう",)}
 _, v = add_vocabulary([])
 assert not v and not Vocabulary({})
 add_refused([" "])
-_, v = add_vocabulary(["Haas=ハース,はーす", "AIモデル", "Haas=ハウス"], alpha=3.0)
-assert v.words == {"Haas": ("ハース", "はーす", "ハウス"), "AIモデル": ()} and v.alpha == 3.0
+_, v = add_vocabulary(["Haas=ハース,はーす", "AIモデル", "Haas＝ハウス、ハス，ハァス"], alpha=3.0)
+assert v.words == {"Haas": ("ハース", "はーす", "ハウス", "ハス", "ハァス"), "AIモデル": ()} and v.alpha == 3.0
+for words, alpha in ((1, 2.0), (20, 2.0), (21, 1.99), (100, 1.63), (171, 1.5), (500, 1.25)):
+    assert Vocabulary([f"w{i}" for i in range(words)]).alpha == alpha
+assert Vocabulary([f"w{i}" for i in range(500)], alpha=2.0).alpha == 2.0
+for bad in (0.0, -1.0, float("nan"), float("inf")):
+    try:
+        Vocabulary(["Haas"], alpha=bad)
+    except ValueError:
+        continue
+    raise AssertionError(f"the alpha {bad} is not refused")
 spellings.append({"text": "有難う", "readings": ["ありがとう"], "spellings": vocabulary.spellings("有難う", ["ありがとう"])})
 assert spellings[-1]["spellings"] == ["ありがとう", "アリガトウ", "有難う"]
 _, v = add_vocabulary(["Haas=ハース"])
 assert v.spellings == ("ハース", "haas")
-words_index, words = add_vocabulary(WORDS, ["ＨＡＡＳ、アリガトウ", "ai モデル", "haasten", "𠮷ハース", "はーすさん、ありがとう。ai モデルです"])
+words_index, words = add_vocabulary(WORDS, ["ＨＡＡＳ、アリガトウ", "ai モデル", "haasten", "𠮷ハース", "ハースさん、ありがとう。ai モデルです",
+                                           "はーすさん、ありがとう。ai モデルです"])
 assert words.find("ＨＡＡＳ、アリガトウ") == [(0, 4, "Haas"), (5, 10, "有難う")]
 assert words.find("ai モデル") == [(0, 6, "AIモデル")]
 assert words.find("haasten") == []
 assert words.find("𠮷ハース") == [(1, 4, "Haas")]
-assert words.format("はーすさん、ありがとう。ai モデルです") == "Haasさん、有難う。AIモデルです"
+assert words.format("ハースさん、ありがとう。ai モデルです") == "Haasさん、有難う。AIモデルです"
+assert words.format("はーすさん、ありがとう。ai モデルです") == "はーすさん、有難う。AIモデルです"
+_, v = add_vocabulary(["ありがとう"], ["アリガトウ"], alpha=None)
+assert v.find("アリガトウ") == [(0, 5, "ありがとう")]
+_, v = add_vocabulary(["NeMo=ニモ", "濱田=ハマダ"], ["間にも私はまだ"], alpha=None)
+assert v.find("間にも私はまだ") == []
+_, v = add_vocabulary(["Ruff=ラフ", "Bun=バン", "freee=フリー"], ["棒グラフとバングラデシュとフリーダイヤル"], alpha=None)
+assert v.find("棒グラフとバングラデシュとフリーダイヤル") == []
+_, v = add_vocabulary(["Haas=ハース"], ["ハースです", "えーハースです", "あーハース", "スーパーハース"], alpha=None)
+assert v.find("ハースです") == [(0, 3, "Haas")]
+assert v.find("えーハースです") == [(2, 5, "Haas")]
+assert v.find("あーハース") == [(2, 5, "Haas")]
+assert v.find("スーパーハース") == []
+_, v = add_vocabulary(["コーヒー=こーひー"], ["こーひーカップ"], alpha=None)
+assert v.find("こーひーカップ") == [(0, 4, "コーヒー")]
 _, v = add_vocabulary(["Haas=ハース", "Haas-ja-v1.0=ハースjaバージョン1.0"], ["ハースjaバージョン1.0とハース"])
 assert v.format("ハースjaバージョン1.0とハース") == "Haas-ja-v1.0とHaas"
 haas_index, haas = add_vocabulary(["Haas=ハース"], ["はすです", "ハースです", "ハスの最新", "そうハー"])
 for plain, boosted, want in (("はすです", "ハースです", "ハースです"), ("ハスの最新", "ハース最新", "ハース最新"),
-                             ("そうですね", "そうハー", "そうですね"), ("ハスのデモです", "ハースです", "ハースのデモです")):
+                             ("そうですね", "そうハー", "そうですね"), ("ハスのデモです", "ハースです", "ハースのデモです"),
+                             ("えーハスです", "えーハースです", "えーハースです"), ("これは、はすです", "これはハースです", "これはハースです"),
+                             ("バージョン1.5の話", "ハースの話", "バージョン1.5の話")):
     assert add_guarded(haas_index, haas, plain, boosted) == want
+for entries, plain, boosted, want in (
+        (["サードインテリジェンス"], "サートインスです", "サードインテリジェンスです", "サートインスです"),
+        (["東京スカイツリー"], "東京ツリーに行く", "東京スカイツリーに行く", "東京スカイツリーに行く"),
+        (["テストプログラム"], "テストで勝った", "テストプログラムで勝った", "テストで勝った"),
+        (["テストプログラム"], "テストにで勝った", "テストプログラムで勝った", "テストにで勝った"),
+        (["今日テスト"], "今日は、よい天気です", "今日テスト天気です", "今日は、よい天気です"),
+        (["新東京"], "きょうはあさからとてもよい天気です", "新東京天気です", "きょうはあさからとてもよい天気です"),
+        (["AWS"], "エーダブリューエスを使う", "awsを使う", "awsを使う"),
+        (["WHO"], "ダブリューエイチオーの発表", "whoの発表", "whoの発表"),
+        (["人工知能学会"], "じんこうちのうがっかいの人", "人工知能学会の人", "人工知能学会の人"),
+        (["音声認識=おんせいにんしき"], "音声認織の話", "おんせいにんしきの話", "おんせいにんしきの話"),
+        (["GPT=ジーピーティー"], "gbtを使う", "ジーピーティーを使う", "ジーピーティーを使う")):
+    index, v = add_vocabulary(entries, random_texts=2, alpha=None)
+    assert add_guarded(index, v, plain, boosted) == want
 assert not add_speech(np.full(16000, 0.005, np.float32), boosting.SPEECH_RMS, boosting.SPEECH_FRAME)
 loud = np.zeros(16000, np.float32)
 loud[8000:8480] = 0.1
@@ -203,10 +233,49 @@ add_vocabulary(["AI=エーアイ", "AIモデル=エーアイモデル", "モデ�
 add_vocabulary(["ﾊｰｽ=ハース", "ｱｲ", "ﾃﾞｰﾀ=でーた"], ["ﾊｰｽ", "ハース", "ｱｲ", "ﾃﾞｰﾀ", "データ"])
 add_vocabulary(["Haas=ハ ース,ハ\tース,ハ\u3000ース", "Big Data=ビッグ データ", "a b c", "東 京"],
                ["ハース", "ハ ース", "big data", "bigdata", "abc", "a  b\u3000c", "東京", "東\u3000京"])
+# The separators of an entry: ＝ as =, the first of either dividing the written form from the readings, and 、 and ， as
+# ",", which divide nothing in a written form.
+_, v = add_vocabulary(["Haas＝ハウス、ハス，ハァス", "x＝", "a=b＝c", "b＝c=d", "y＝、，", "東京、都=とうきょうと", "z，w＝ぜっと,ゼット、",
+                       "Ｑ＝きゅー，ｑ", "ｃ=し、", "、=てん", "AB＝"],
+                      ["ハス", "ハァス", "東京、都", "とうきょうと", "ぜっと", "きゅー", "b＝c", "c=d", "てん", "し"])
+assert v.words["Haas"] == ("ハウス", "ハス", "ハァス") and v.words["a"] == ("b＝c",) and v.words["b"] == ("c=d",)
+assert v.words["y"] == () and v.words["東京、都"] == ("とうきょうと",) and v.words["z，w"] == ("ぜっと", "ゼット")
+# Kana: a reading or written form in hiragana matches either kana, one in katakana katakana alone, and one of both kana
+# its own spelling and the katakana of it.
+_, v = add_vocabulary(["Haas=ハース", "有難う=ありがとう", "東京=とうキョウ", "ゔぁ", "ヴィ=ゔぃ", "ゟ=より", "ヿ=こと", "ゝ", "ヽ=ゝ",
+                       "ほげ=ホゲ,ほげ", "カ゚=か゚"],
+                      ["はーす", "ハース", "アリガトウ", "ありがとう", "アリガとう", "とうキョウ", "トウキョウ", "とうきょう", "ヴァ",
+                       "ゔぁ", "ゔぃ", "ヴィ", "ヨリ", "より", "ゟ", "コト", "ゝゝ", "ヽ", "ほげホゲ", "カ゚", "か゚"])
+assert v.find("はーす") == [] and v.find("ハース") == [(0, 3, "Haas")]
+assert v.find("アリガトウ") == [(0, 5, "有難う")] and v.find("アリガとう") == []
+assert v.find("トウキョウ") == [(0, 5, "東京")] and v.find("とうきょう") == []
+# Katakana words: a katakana form is not found inside a longer katakana word, a ー extending katakana is part of it, and
+# one extending hiragana (えー) or following anything else is not; a hiragana form is bounded by nothing. A form that
+# starts with ー is bounded at its end alone, so that it is found after a katakana letter.
+_, v = add_vocabulary(["Haas=ハース", "Car=カー", "Note=ノート", "ガス", "ー=ちょうおん", "コーヒー=こーひー", "ラ"],
+                      ["ハースト", "スーパーハース", "えーハース", "えーーハース", "あーハース", "ハーハース", "ーハース", "ハース・ノート",
+                       "ハースーノート", "カーテン", "カーー", "カー", "スカー", "ノートーです", "ガスヽ", "ガスヾ", "ガスヷ", "ヺガス",
+                       "ｶﾞｽガス", "ガスｶﾞｽ", "こーひーカップ", "コーヒーカップ", "カップこーひー", "ー", "ーー", "アー", "ラララ",
+                       "ラ ラ", "ら", "えらー", "ラ。"])
+assert v.find("ハースト") == [] and v.find("スーパーハース") == [] and v.find("えーハース") == [(1, 2, "ー"), (2, 5, "Haas")]
+assert v.find("アー") == [(1, 2, "ー")]
+assert v.find("ハーハース") == [] and v.find("ハース・ノート") == [(0, 3, "Haas"), (4, 7, "Note")]
+assert v.find("カーテン") == [] and v.find("こーひーカップ") == [(0, 4, "コーヒー")] and v.find("コーヒーカップ") == []
+assert v.find("ラララ") == [] and v.find("ラ ラ") == [(0, 1, "ラ"), (2, 3, "ラ")]
+
 # Each of every vocabulary above alone, so that a word is found without the others.
 for entries in [e for case in list(vocabularies) for e in case["entries"]]:
     add_vocabulary([entries], random_texts=4)
 add_refused(["=ハース"])
+add_refused(["＝ハース"])
+add_refused(["Haas", "　＝ハース"])
+
+# Vocabularies of as many words without an alpha, whose alpha default_alpha() gives by their number.
+for count in (1, 20, 21, 170, 171, 500, 1000):
+    _, v = add_vocabulary([f"w{i}=だぶりゅー{i}" for i in range(count)], ["w1とだぶりゅー2", "W0"], alpha=None, random_texts=3)
+    assert v.alpha == default_alpha(count)
+_, v = add_vocabulary([f"w{i}" for i in range(30)] + [f"w{i}=だぶりゅー" for i in range(10)], ["w1"], alpha=None, random_texts=3)
+assert v.alpha == default_alpha(30)
 add_refused(["Haas=ハース", "\u3000=x"])
 add_refused(["\t\n"])
 add_refused(["Haas", "="])
@@ -218,7 +287,8 @@ for text, readings in (("Haas", ["ハース", "はーす", "ハース"]), ("ΣΟ
 
 # Plain and boosted texts: random ones over small alphabets, the boosted often the plain edited, and long ones.
 ALPHABETS = [("ab", ["ab=ba"]), ("abc", ["ab", "c=cc"]), ("ハース", ["Haas=ハース"]), ("ハスのー", ["Haas=ハース", "ノハ=のは"]),
-             ("ab ハ", ["aハ=ハa", "b"]), ("アイウ", ["イ", "アウ=ウア"]), ("aab", ["aab"]), ("あア ", ["ア=あ"])]
+             ("ab ハ", ["aハ=ハa", "b"]), ("アイウ", ["イ", "アウ=ウア"]), ("aab", ["aab"]), ("あア ", ["ア=あ"]),
+             ("ハス、。1.5", ["Haas=ハース", "1.5", "ス。=すまる"]), ("はハ阿aー,", ["Ha=はー", "阿a", "aaa=ハハハハ"])]
 indexed = [(alphabet, *add_vocabulary(entries, random_texts=5)) for alphabet, entries in ALPHABETS]
 
 
@@ -252,6 +322,38 @@ for _ in range(60):
     alphabet, index, v = rng.choice(indexed)
     plain = random_text(alphabet, rng.randint(100, 300))
     add_guarded(index, v, plain, edited(plain, alphabet, list(v.spellings), rng.randint(3, 10)))
+# Each of the guard's limits at its bound and past it: a whole word inserted alone, of 2 characters and of 3; an edit 3
+# characters and 4 longer than the plain text by script; and one that swallows 4 characters and 5 beyond its spoken
+# length, by its length, its readings and its script. Clause punctuation inside the plain text and not in the boosted
+# one, at its edge, between ASCII digits and full-width ones, and in a word that holds it.
+for entries, plain, boosted, want in (
+        (["ハス"], "今日です", "今日ハスです", "今日ハスです"), (["ハース"], "今日です", "今日ハースです", "今日です"),
+        (["AB"], "今日です", "今日ABです", "今日ABです"), (["ABC"], "今日です", "今日ABCです", "今日です"),
+        (["ハースト"], "今日はあです", "今日はハーストです", "今日はハーストです"),
+        (["ハーストン"], "今日はあです", "今日はハーストンです", "今日はあです"),
+        (["ハーストン"], "今日は阿です", "今日はハーストンです", "今日はハーストンです"),
+        (["ハーストンズ"], "今日は阿です", "今日はハーストンズです", "今日は阿です"),
+        (["ハス"], "今日はあいうえおかです", "今日はハスです", "今日はハスです"),
+        (["ハス"], "今日はあいうえおかきです", "今日はハスです", "今日はあいうえおかきです"),
+        (["ハス=はすのはなのいけ"], "今日はあいうえおかきくけこさしです", "今日はハスです", "今日はハスです"),
+        (["ハス=はすのはなのいけ"], "今日はあいうえおかきくけこさしすです", "今日はハスです", "今日はあいうえおかきくけこさしすです"),
+        (["AI"], "今日はあいうえおかきくけこです", "今日はAIです", "今日はAIです"),
+        (["AI"], "今日はあいうえおかきくけこさです", "今日はAIです", "今日はあいうえおかきくけこさです"),
+        (["ハース"], "今日はは、すです", "今日はハースです", "今日はは、すです"),
+        (["ハース"], "今日はは。すです", "今日はハースです", "今日はは。すです"),
+        (["ハース"], "今日はは?すです", "今日はハースです", "今日はは?すです"),
+        (["ハース"], "今日はは！すです", "今日はハースです", "今日はは！すです"),
+        (["ハース"], "今日はは，すです", "今日はハースです", "今日はハースです"),
+        (["ハース"], "今日、はすです", "今日ハースです", "今日ハースです"),
+        (["ハース"], "今日はは1.5すです", "今日はハースです", "今日はハースです"),
+        (["ハース"], "今日はは1,0すです", "今日はハースです", "今日はハースです"),
+        (["ハース"], "今日はは１.５すです", "今日はハースです", "今日はは１.５すです"),
+        (["ハース"], "今日はは1.すです", "今日はハースです", "今日はは1.すです"),
+        (["ハース"], "今日はは.5すです", "今日はハースです", "今日はは.5すです"),
+        (["speech.cpp"], "今日はスピーチ、シーです", "今日はspeech.cppです", "今日はspeech.cppです"),
+        (["speechcpp"], "今日はスピーチ、シーです", "今日はspeechcppです", "今日はスピーチ、シーです")):
+    index, v = add_vocabulary(entries, random_texts=2, alpha=None)
+    assert add_guarded(index, v, plain, boosted) == want, (entries, plain, boosted)
 for plain, boosted in (("きょうはいいてんきですね", "きょうはハースいいてんきですね"), ("ai モデルを使う", "AIモデルを使う"),
                        ("はすさん、ありがとう", "ハースさん、アリガトウ"), ("ありがと", "ありがとう"), ("", "ハース"), ("ハース", ""),
                        ("はーす", "ハース"), ("あいもでる", "AIモデル"), ("haas", "ハース"), ("ハスのハスの", "ハースハース"),
@@ -296,11 +398,12 @@ add_speech(np.array([np.nan] * 480 + [0.0] * 480, np.float32), rms, frame)
 add_speech(np.array([np.nan] * 480 + [0.5] * 480, np.float32), rms, frame)
 add_speech(np.array([np.inf] + [0.0] * 479, np.float32), rms, frame)
 
-os.makedirs(sys.argv[2], exist_ok=True)
-path = os.path.join(sys.argv[2], "vocabulary-cases.json")
-cases = {"frame": boosting.SPEECH_FRAME, "rms": boosting.SPEECH_RMS, "vocabularies": vocabularies, "refused": refused,
-         "spellings": spellings, "guarded": guarded, "has_speech": speech}
+alphas = {**default_alpha_settings(), "alphas": [[words, default_alpha(words)] for words in range(2001)]}
+os.makedirs(sys.argv[1], exist_ok=True)
+path = os.path.join(sys.argv[1], "vocabulary-cases.json")
+cases = {"frame": boosting.SPEECH_FRAME, "rms": boosting.SPEECH_RMS, "default_alpha": alphas, "vocabularies": vocabularies,
+         "refused": refused, "spellings": spellings, "guarded": guarded, "has_speech": speech}
 with open(path, "w", encoding="utf-8") as f:
     json.dump(cases, f, ensure_ascii=False)
-print(len(vocabularies), "vocabularies with", sum(len(v["transcripts"]) for v in vocabularies), "transcripts,", len(refused),
+print(len(alphas["alphas"]), "alphas,", len(vocabularies), "vocabularies with", sum(len(v["transcripts"]) for v in vocabularies), "transcripts,", len(refused),
       "refused,", len(spellings), "spellings,", len(guarded), "guarded,", len(speech), "has_speech ->", path)

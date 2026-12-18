@@ -25,10 +25,13 @@ std::vector<Opcode> opcodes(const std::vector<uint32_t> & a, const std::vector<u
 
 /**
  * `boosted`, decoded with the words of `vocabulary` boosted, where it agrees with `plain`, decoded without them, or where
- * it changes a run that overlaps a listed word it holds; elsewhere `plain`, but for one character of `plain` that
- * `boosted` drops where a listed word starts or ends, which stays dropped, since a word's own spelling may absorb one
- * (guarded() of Haas-ASR's boosting.py). So a word the boost wrote without the audio's support goes back to what was read
- * without it, and speech the boost skipped after a word comes back. Both texts are UTF-8.
+ * it makes a bounded edit that holds a listed word; elsewhere `plain` (guarded() of Haas-ASR's boosting.py). The
+ * operations that touch each word found in `boosted`, joined where two words share one, take the boosted text or the
+ * plain one whole, so that no word mixes the two, and take the plain one where the edit crosses clause punctuation the
+ * boosted text drops, inserts a whole word of more than two characters alone, grows by more than three characters
+ * beyond the plain text's length by script, or swallows more than four characters beyond the boosted text's spoken
+ * length. So a word the boost wrote without the audio's support goes back to what was read without it, and speech the
+ * boost skipped after a word comes back. Both texts are UTF-8.
  */
 std::string guarded(const std::string & plain, const std::string & boosted, const Vocabulary & vocabulary);
 
