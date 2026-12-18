@@ -27,10 +27,20 @@ reproducible, and to write the GGUF file the C++ reads.
 
 ## Conversion
 
-`convert.py` writes one GGUF file per model, its codec or frontend included, by AGENTS.md's
-[GGUF layout](../../../AGENTS.md#the-gguf-layout) rules: the specification's `general.*` keys, every constant a key
-whose source the converter names, every key required with one type, and exactly the tensors the keys call for. Beyond
-those rules:
+`convert.py` writes one GGUF file per model, its codec or frontend included, in this repository's own layout:
+
+- The model's identity and languages are in the GGUF specification's own `general.` keys (ggml's `docs/gguf.md`),
+  under the names it gives them. No key of speech.cpp's own holds a fact the specification has a key for.
+- Every key is required, except `general.finetune` and `general.version` where a model has none and
+  `general.quantization_version` where it is not quantized. Every key has one type, and the tensors are exactly the
+  ones the keys call for.
+- Every model constant lives in the file, from the checkpoint or, where it has none, from the official code. The
+  converter says where.
+- A change of layout changes the converter and the family's `layout.cpp` in the same commit. A change that a reader of
+  the previous layout cannot read raises `speech.layout`, adds the release that reads it to the converter's table, and
+  brings the previous layout up in the family's one upgrade function.
+
+Beyond those rules:
 
 - The file is named from its keys by the GGUF naming convention (`<Name>-<size label>-<type>.gguf`).
 - `speech.layout` names the layout's version and `speech.requires` the release that first reads it. The converter keeps

@@ -58,4 +58,4 @@ On Windows, `speech.exe` and `speech.dll` require the archive's `ggml*.dll` file
 standalone files, and the archive keeps the `windows-x64-vulkan` name. A Linux CPU without AVX2, a Mac with an Intel
 CPU, another architecture, a Linux system with musl and a CUDA build need a build from source. When GitHub retires
 `ubuntu-22.04`, the Linux jobs move to the next image, and CI's glibc check shows at once whether the floor moves; the
-installer, the documentation and AGENTS.md then change with it.
+installer, the documentation and the release skill then change with it.

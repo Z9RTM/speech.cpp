@@ -52,7 +52,7 @@ patterns rather than concluding from the fast path alone.
 
 Run a queue of checks as one script (PowerShell or Python) that runs them in order and writes each result to a file,
 started so that the remote shell returns. Wait for it by that file, never by a match of a command line such as
-`pgrep -f` (AGENTS.md's [Build and check](../../AGENTS.md#build-and-check) says why).
+`pgrep -f`: the waiting shell's own command line holds the pattern, so it matches itself and never ends.
 
 ## 5. Measuring
 

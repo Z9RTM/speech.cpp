@@ -33,8 +33,7 @@ Everything below protects those two. A change inside a ggml kernel also follows 
 - The first request after loading compiles kernels and fills caches; measure it apart from the rest.
 - Use the figures and names of the release skill's [table](../release/SKILL.md#what-is-measured), each with its
   condition (the model, the type, the device and backend, the inputs, the date).
-- Share the machine as AGENTS.md's [Build and check](../../AGENTS.md#build-and-check) says: GPU work under a lock held
-  for one run, a bounded `-j`, and no `pgrep -f` loop.
+- Measure only when nothing else runs on the machine.
 
 ## 4. Check the output
 

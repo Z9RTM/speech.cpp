@@ -7,14 +7,27 @@ description: Release a new version of speech.cpp. Covers the model files on Hugg
 
 A release is the archives CI builds from a tag, and the model files the catalog in those archives names. The catalog
 is compiled into `speech`, so the files on Hugging Face are settled before the version is raised. AGENTS.md's
-[Versions, releases and docs](../../AGENTS.md#versions-releases-and-docs) holds the rules that bind every step: files go
-to Hugging Face only with the user's approval, and releases and tags are never deleted or moved.
+[Pull requests](../../AGENTS.md#pull-requests) holds the rules that bind every step: files go to Hugging Face only with
+the user's approval, and releases and tags are never deleted or moved. Callers such as ASIST pin the archives by
+SHA-256.
+
+## What a release holds
+
+- One executable, `speech`, with the library linked in statically, beside the shared library `libspeech`, which exports
+  the C API alone. On macOS and Linux ggml is linked in statically; on Windows `ggml.dll`, `ggml-base.dll`,
+  `ggml-vulkan.dll` and the `ggml-cpu-*.dll` backends sit beside `speech.exe` and `speech.dll`.
+- A Linux release runs on glibc 2.34 and needs no shared library but glibc's and, in the Vulkan build,
+  `libvulkan.so.1`. It is built on the oldest Ubuntu GitHub hosts, with libstdc++ linked in and ggml's OpenMP off.
+- A Windows release needs no DLL outside its archive and Windows' own, except `vulkan-1.dll` on `ggml-vulkan.dll`
+  alone, so that `speech.exe` starts without a Vulkan driver. It is built with the C runtime linked in and ggml's
+  OpenMP off.
+- CI fails a build that needs more.
 
 ## 1. Before the release
 
 - Everything the release carries is on main, its CI green, and checked on Vulkan as well (windows-check).
 - The C API's minor version was raised once for this release by the first change that added to it; nothing raises it
-  again. The major version follows AGENTS.md's [C API](../../AGENTS.md#includespeechh-the-c-api) rule.
+  again. The major version follows AGENTS.md's [C API](../../AGENTS.md#architecture) rule.
 
 ## 2. Model files (only when a file changes)
 

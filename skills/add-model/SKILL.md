@@ -7,8 +7,8 @@ description: Port a speech model to speech.cpp, or update or extend one it has. 
 
 A model in speech.cpp is trusted for two reasons: every stage is compared with the official implementation, and a
 request that asks nothing new gives what the previous release gave. Everything below protects those two promises.
-AGENTS.md holds the rules for the layout, the checks and the entry points; this skill adds the order of work and the
-checks that are easy to forget.
+AGENTS.md holds the rules for the checks and the entry points; this skill adds the layout's rules, the order of work
+and the checks that are easy to forget.
 
 ## 1. Before writing code
 
@@ -38,11 +38,13 @@ the conversion names keys, files and layouts.
 ## 3. The port
 
 - `src/families/<family>/` reads one GGUF file through its `layout.cpp`, which says every key, every tensor and the
-  types each tensor may take. A layout change follows AGENTS.md's [GGUF layout](../../AGENTS.md#the-gguf-layout)
-  rules, so that no user downloads a file again.
+  types each tensor may take. A layout change follows the [conversion](references/reference.md#conversion) rules, so
+  that no user downloads a file again.
 - The engine (`src/engines/<family>-engine.cpp`) declares the options the model takes, with defaults and ranges read
   from the file. An option without effect, or a value the model cannot compute, is refused with the option named, never
   ignored.
+- A part of the model's work that runs on another device by design is on the model's page, with a request option that
+  keeps it on the model's device.
 - The FFN down projections of a transformer pretrained as a language model, or of one that predicts audio tokens one at
   a time, multiply through `mul_mat_f32_activations()` (`mul_mat_id_f32_activations()` for experts). Their inputs pass
   half precision's 65504 at some tokens, in the official weights or in a fine-tune of them, and otherwise the GPUs'
@@ -53,8 +55,9 @@ the conversion names keys, files and layouts.
 Read [references/checks.md](references/checks.md) before setting or loosening any bound. Each check prints its usage
 when run without arguments, and each `dump.py` and `convert.py` says its own at the top.
 
-- Check each stage from the dump's own inputs: on the CPU in F32 to a tight bound, on Metal, and on Vulkan
-  (windows-check). Tokens and text compare exactly; tensors compare by SNR.
+- Check each stage from the dump's own inputs, in the order data flows, so that the first stage that departs is the
+  one reported: on the CPU in F32 to a tight bound, on Metal, and on Vulkan (windows-check). Tokens and text compare
+  exactly; tensors compare by SNR.
 - **Unchanged behaviour:** a request that sets none of the new options gives the previous release's float samples bit
   for bit, and a window or chunk size may follow the machine's speed only where every size gives the same samples
   ([references/checks.md](references/checks.md#bit-for-bit-claims) says how to show both).
@@ -65,7 +68,7 @@ when run without arguments, and each `dump.py` and `convert.py` says its own at 
 - C API: new options go at the end of the vocabulary, marked with the minor version that adds them. The minor version
   rises once per release. Options a family does not take are refused by the table, not by code.
 - The worker, the server and the command line take the option by its name. Run every smoke script the change touches,
-  with a model of each family ([AGENTS.md's table](../../AGENTS.md#build-and-check)).
+  with a model of each family ([the pull-request skill's table](../pull-request/SKILL.md#2-check-and-commit)).
 
 ## 6. Synthesis or recognition
 
@@ -93,5 +96,4 @@ Read [references/distribution.md](references/distribution.md). In short:
 
 - Several families can move at once, each in a worktree of its own.
 - Commit as each part works, so that a stopped session loses nothing.
-- Share the machine as AGENTS.md's [Build and check](../../AGENTS.md#build-and-check) says: one family's long CPU F32
-  checks at a time, GPU work under a lock, a bounded `-j`, and no `pgrep -f` loop.
+- Run one family's long CPU F32 checks at a time, and build with a bounded `-j`.

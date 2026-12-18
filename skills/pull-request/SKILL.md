@@ -18,8 +18,25 @@ model's options, a feature with its page and docs, a set of fixes in one area. T
 
 ## 2. Check and commit
 
-- Build and run the checks the change touches, as AGENTS.md's [Build and check](../../AGENTS.md#build-and-check) table
-  names them. A defect fix comes with a check that fails before it.
+- Build and run the checks the change touches: a family's stage checks with
+  `python3 checks/run.py <family> --devices cpu,gpu`, and the ones the table below names. CI builds the checks but
+  cannot run them, since they need weights and dumps outside the repository. A defect fix comes with a check that fails
+  before it.
+
+| A change to | Also runs (`checks/api/` and `checks/smoke/`) | With |
+|---|---|---|
+| the C API or the worker | `speech-api-check` and `worker_smoke.py` | each synthesis family |
+| | `speech-api-check transcribe` and `worker_recognition_smoke.py` | each recognition family |
+| | `speech-api-check detect` | Silero VAD |
+| | `speech-api-check dialogue` and `worker_dialogue_smoke.py` | Haru |
+| | `speech-api-check enhance` and `worker_enhancement_smoke.py` | RE-USE |
+| | `speech-api-check diarize` | Nemotron 3 Diarization |
+| the server | `server_smoke.py`, `server_realtime_smoke.py`, `server_diarization_smoke.py`, `server_enhancement_smoke.py`, `server_dialogue_smoke.py` and `server_page_smoke.py` | |
+| | `server_openai_smoke.py` | a recognition model, Silero VAD and Nemotron 3 Diarization |
+| the page | `server_page_browser_smoke.mjs` | `--dialogue` and Haru for the talk panel |
+| the command line or the parser | `speech_cli_smoke.py` | a model of each family |
+| `tools/catalog/` | `models_smoke.py` | |
+| `wasm/`, the library's code that a WebAssembly build compiles differently, or the table of families | `wasm_browser_smoke.mjs` | Silero VAD, on the module without threads, and with `--threads 4` on the module with them |
 - A rebase onto `origin/main` that changes no file a check reads does not call for running that check again; a long
   check runs again only when what it reads moved.
 - Commit as each part works. After the one-sentence title, the body says what changed and why, then the checks run

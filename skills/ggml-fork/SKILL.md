@@ -6,9 +6,16 @@ description: Add a fix or a speed-up to the ggml fork speech.cpp builds (the bra
 # Changing the ggml fork
 
 speech.cpp builds ggml from a submodule pinned by commit on the branch `speech.cpp` of github.com/nyosegawa/ggml.
-AGENTS.md's [ggml fork](../../AGENTS.md#the-ggml-fork) says what the branch holds and in what order, and nothing else
-goes on it. The fork's table of commits, with what shows each commit and when it is dropped, is in the record of the
-fork in `docs/adr/`; read it first.
+The branch holds, in order, and nothing else:
+
+1. an upstream tag of ggml-org/ggml;
+2. a commit of `test-backend-ops` cases;
+3. one commit for each defect of the tag that speech.cpp's models meet, which its cases show;
+4. one commit for each speed-up of speech.cpp's models that the tag lacks, with cases that show it correct and its
+   effect measured on Metal and on Vulkan.
+
+A defect of ggml is fixed there, with its cases, rather than avoided in speech.cpp. The fork's table of commits, with
+what shows each commit and when it is dropped, is in the record of the fork in `docs/adr/`; read it first.
 
 ## 1. The branch
 
@@ -55,7 +62,7 @@ does not go in. The commit message gives the medians with the model, the type, t
 
 ## 5. A new upstream tag
 
-Moving to a newer tag rebuilds the branch in the order AGENTS.md gives:
+Moving to a newer tag rebuilds the branch in the order above:
 
 1. The tag, then one commit with the cases of every fix, run on the tag on the devices the table names. A fix is
    dropped, with its row, only when the tag meets the whole of its row's "dropped when", which can ask for more than
