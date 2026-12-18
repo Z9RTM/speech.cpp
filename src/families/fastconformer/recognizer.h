@@ -69,9 +69,10 @@ public:
 
     /**
      * The text of mono samples at sample_rate(), decoded with the decoding of decodings() named `name` where `on` says,
-     * in the transcript mode of modes() at index `mode`.
+     * in the transcript mode of modes() at index `mode`, following the speaker of `voiceprint` where one is given.
      */
-    Transcript recognize(const std::vector<float> & samples, const std::string & name, DecodeOn on = DecodeOn::Cpu, int mode = 0);
+    Transcript recognize(const std::vector<float> & samples, const std::string & name, DecodeOn on = DecodeOn::Cpu, int mode = 0,
+                         const std::vector<float> & voiceprint = {});
     /** The same with the default decoding. */
     Transcript recognize(const std::vector<float> & samples) { return recognize(samples, decodings().front()); }
 
@@ -81,8 +82,11 @@ public:
      */
     ggml_tensor * project(ggml_context * ctx, ggml_tensor * encoded) const;
 
-    /** The encoder's output for `features` ([frames, mels] row-major) through project(), [T, width] row-major. */
-    std::vector<float> encode(const std::vector<float> & features, int64_t frames);
+    /**
+     * The encoder's output for `features` ([frames, mels] row-major) through project(), [T, width] row-major, following
+     * the speaker of `voiceprint` in focus mode where one is given (Encoder::build()).
+     */
+    std::vector<float> encode(const std::vector<float> & features, int64_t frames, const std::vector<float> & voiceprint = {});
 
     /**
      * A streaming model's output for `features` ([frames, mels] row-major), computed chunk by chunk with the encoder's

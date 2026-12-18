@@ -96,9 +96,9 @@ ggml_tensor * Recognizer::project(ggml_context * ctx, ggml_tensor * encoded) con
     return device_ ? device_->joint.project_encoder(ctx, encoded) : ctc_->build(ctx, encoded);
 }
 
-std::vector<float> Recognizer::encode(const std::vector<float> & features, int64_t frames) {
+std::vector<float> Recognizer::encode(const std::vector<float> & features, int64_t frames, const std::vector<float> & voiceprint) {
     Graph g;
-    ggml_tensor * out = project(g.ctx(), encoder_.build(g, features, frames));
+    ggml_tensor * out = project(g.ctx(), encoder_.build(g, features, frames, nullptr, voiceprint));
     g.output(out);
     g.compute(backend_, allocr_);
     return Graph::read(out);
@@ -274,11 +274,12 @@ std::vector<std::string> Recognizer::languages(const Decoding & decoding) const 
     return {};
 }
 
-Transcript Recognizer::recognize(const std::vector<float> & samples, const std::string & name, DecodeOn on, int mode) {
+Transcript Recognizer::recognize(const std::vector<float> & samples, const std::string & name, DecodeOn on, int mode,
+                                 const std::vector<float> & voiceprint) {
     int64_t frames = 0;
     const std::vector<float> features = this->features(samples, frames);
     Transcript t;
-    t.decoding = decoding(streaming() ? encode(features, frames, default_streaming()) : encode(features, frames), name, on, {}, mode);
+    t.decoding = decoding(streaming() ? encode(features, frames, default_streaming()) : encode(features, frames, voiceprint), name, on, {}, mode);
     t.text = text(t.decoding);
     return t;
 }
