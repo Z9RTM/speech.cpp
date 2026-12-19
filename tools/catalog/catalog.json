@@ -307,7 +307,7 @@
       "repository": "sakasegawa/Haas-ja-v1.5-GGUF",
       "type": "q8_0",
       "start": [],
-      "revision": "b441b9dfc2fab6f1dc43fa672b9f9c519666a48e",
+      "revision": "ddee7137f2df76c246607664c136d2a29aba30a2",
       "task": "recognition",
       "languages": ["ja"],
       "voice_files": true,
