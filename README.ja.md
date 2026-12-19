@@ -189,7 +189,7 @@ speech_synthesize(request, on_audio, NULL);   /* on_audio receives the samples a
 | `parakeet-tdt_ctc-0.6b-ja`, Q8_0 | 7.2% (3.9%) | 0.025 s / 0.047 s |
 | `parakeet-tdt-0.6b-v3`, F16 | FLEURS の英語で WER 8.8% | 0.050 s / 0.083 s |
 | `haas-ja-v1.0`, Q8_0 | 6.1% (3.9%) | 0.042 s / 0.097 s |
-| `haas-ja-v1.5`, Q8_0 | 5.2% (3.1%) | 0.040 s / - |
+| `haas-ja-v1.5`, Q8_0 | 5.2% (3.1%) | 0.040 s / 0.097 s |
 | `nemotron-3.5-transcribe`, IQ4_NL | 7.2% (5.0%) | 0.61 s / - |
 | `cohere-transcribe-2.0`, Q8_0 | 5.7% (3.5%) | 0.187 s / 0.325 s |
 | `cohere-transcribe-2.0-nano`, Q8_0 | 8.0% (5.0%) | 0.085 s / 0.159 s |

@@ -205,11 +205,11 @@ RTFx the seconds of audio over the seconds they took, so that larger is faster:
 | `haas-ja-v1.0-dialogue` | Q6_K | 0.51 GB | 6.71% / 4.53% | 0.61 GiB | - | - |
 | `haas-ja-v1.0-dialogue` | Q5_K | 0.43 GB | 6.71% / 4.55% | 0.54 GiB | - | - |
 | `haas-ja-v1.0-dialogue` | Q4_K | 0.35 GB | 6.69% / 4.50% | 0.47 GiB | - | - |
-| `haas-ja-v1.5` | F16 | 1.26 GB | 5.19% / 3.10% | 1.32 GiB | - | 164 / - |
-| `haas-ja-v1.5` | Q8_0 | 0.68 GB | 5.19% / 3.10% | 0.79 GiB | - | 199 / - |
-| `haas-ja-v1.5` | Q6_K | 0.54 GB | 5.18% / 3.09% | 0.64 GiB | - | 185 / - |
-| `haas-ja-v1.5` | Q5_K | 0.46 GB | 5.18% / 3.10% | 0.57 GiB | - | 172 / - |
-| `haas-ja-v1.5` | Q4_K | 0.38 GB | 5.22% / 3.14% | 0.50 GiB | - | 196 / - |
+| `haas-ja-v1.5` | F16 | 1.26 GB | 5.19% / 3.10% | 1.32 GiB | 1.35 GiB | 164 / 85 |
+| `haas-ja-v1.5` | Q8_0 | 0.68 GB | 5.19% / 3.10% | 0.79 GiB | 0.81 GiB | 199 / 98 |
+| `haas-ja-v1.5` | Q6_K | 0.54 GB | 5.18% / 3.09% | 0.64 GiB | 0.68 GiB | 185 / 104 |
+| `haas-ja-v1.5` | Q5_K | 0.46 GB | 5.18% / 3.10% | 0.57 GiB | 0.60 GiB | 172 / 103 |
+| `haas-ja-v1.5` | Q4_K | 0.38 GB | 5.22% / 3.14% | 0.50 GiB | 0.52 GiB | 196 / 103 |
 
 The dialogue model runs at the speed of the model it was fine-tuned from.
 
@@ -222,4 +222,5 @@ speech-bench, on the 650 utterances of FLEURS' Japanese test split, one at a tim
 | `haas-ja-v1.0` | Apple M5 | 0.042 s | 0.063 s | 205 |
 | `haas-ja-v1.0` | RTX 2080 | 0.097 s | 0.130 s | 98 |
 | `haas-ja-v1.5` | Apple M5 | 0.040 s | 0.075 s | 199 |
+| `haas-ja-v1.5` | RTX 2080 | 0.097 s | 0.126 s | 98 |
 | `haas-ja-v1.5`, streamed in 160 ms chunks with 640 ms of right context | Apple M5 | 1.09 s | 1.93 s | 8.0 |
