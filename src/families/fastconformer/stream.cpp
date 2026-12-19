@@ -7,14 +7,6 @@
 
 namespace fastconformer {
 
-/** The encoder's part of a stream, which passes the projected rows of each step or chunk to its sink. */
-class Stream::Encoding {
-public:
-    virtual ~Encoding() = default;
-    virtual void push(const float * samples, size_t n) = 0;
-    virtual void end() = 0;
-};
-
 namespace {
 
 /** Haas-ASR's buffered steps (BufferSteps), each decoding its chunk's frames after its left context, or the rest at the last. */
@@ -196,12 +188,16 @@ Stream::Stream(Recognizer & recognizer, const StreamEncoding & encoding, const s
                   return !stopped_;
               },
               [this, width](const std::vector<float> & rows) { decoding_->push(rows.data(), rows.size() / (size_t) width); }};
+    encoding_ = encode(recognizer, encoding, std::move(voiceprint), std::move(sink));
+}
+
+std::unique_ptr<Stream::Encoding> Stream::encode(Recognizer & recognizer, const StreamEncoding & encoding, std::vector<float> voiceprint,
+                                                 Sink sink) {
     if (const Window * window = std::get_if<Window>(&encoding)) {
-        encoding_ = std::make_unique<BufferedEncoding>(recognizer, *window, std::move(voiceprint), std::move(sink));
-    } else {
-        if (!voiceprint.empty()) throw std::logic_error("a cache-aware stream follows no speaker");
-        encoding_ = std::make_unique<ChunkedEncoding>(recognizer, std::get<Streaming>(encoding), std::move(sink));
+        return std::make_unique<BufferedEncoding>(recognizer, *window, std::move(voiceprint), std::move(sink));
     }
+    if (!voiceprint.empty()) throw std::logic_error("a cache-aware stream follows no speaker");
+    return std::make_unique<ChunkedEncoding>(recognizer, std::get<Streaming>(encoding), std::move(sink));
 }
 
 Stream::~Stream() = default;
