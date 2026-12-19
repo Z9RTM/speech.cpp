@@ -605,7 +605,9 @@ print(f"realtime server_vad: 30 MiB of silence taken within the bound, and a com
 for _ in range(2):
     appended(ws, pcms[0])
     ws.send({"type": "input_audio_buffer.commit"})
-    assert ws.event()["type"] == "input_audio_buffer.committed"
+    # The first commit's transcription can end, and send its events, before the second commit is taken.
+    while (event := ws.event())["type"] != "input_audio_buffer.committed":
+        assert event["type"].startswith("conversation.item.input_audio_transcription."), event
 ws.sock.close()
 status, _, body = transcribe([], [("file", "x.wav", wav24(pcms[0]))])
 assert status == 200 and json.loads(body)["text"] == wants[0][0], body
