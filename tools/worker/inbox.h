@@ -5,7 +5,6 @@
 #include <cstdio>
 #include <deque>
 #include <functional>
-#include <istream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -75,8 +74,12 @@ public:
     Inbox(Protocol & protocol, speech_task task, bool continues_audio, std::string model_name, std::function<std::string(const Job &)> at_once)
         : protocol_(protocol), task_(task), continues_audio_(continues_audio), model_name_(std::move(model_name)), at_once_(std::move(at_once)) {}
 
-    /** Reads stdin's lines until it closes, answering at once those it refuses, and queues the rest. */
-    void read(std::istream & in);
+    /**
+     * Reads the lines of the file descriptor `fd`, stdin, until it closes, answering at once those it refuses, and
+     * queues the rest. A line is the bytes before a newline, any carriage return kept, and the bytes after the last
+     * newline once it closes.
+     */
+    void read(int fd);
 
     /** The next job, waiting for one; false once stdin has closed and every job has been taken. */
     bool take(Job & job);

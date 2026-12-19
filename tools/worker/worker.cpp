@@ -2,7 +2,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -296,7 +295,7 @@ int run_worker(const CommandLine & line, FILE * out) {
     const speech_model * loaded = model.get();
     Inbox & inbox = *new Inbox(protocol, speech_model_info_task(m), speech_model_info_takes(m, SPEECH_OPT_ORIGINAL_TEXT), speech_model_info_name(m),
                                [loaded, m, defaults_json](const Job & job) { return answer_at_once(loaded, m, defaults_json, job); });
-    std::thread reader([&inbox] { inbox.read(std::cin); });
+    std::thread reader([&inbox] { inbox.read(0); });
     reader.detach();
     for (Job job; inbox.take(job);) {
         job.options = with_defaults(defaults, job.options);

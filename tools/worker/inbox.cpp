@@ -1,9 +1,17 @@
 #include "inbox.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <climits>
+#include <cstring>
 #include <stdexcept>
 #include <utility>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "base64.h"
 #include "json.h"
@@ -83,13 +91,32 @@ std::string error_object(const std::string & code, const std::string & option, c
            json_string(message) + "}";
 }
 
-void Inbox::read(std::istream & in) {
+void Inbox::read(int fd) {
+    // std::getline on std::cin takes a character at a time: 27 MB/s with libc++ on an Apple M5 (2026-12-19), 19 ms of
+    // every request for the 512 KB of base64 in which 12 s of audio arrives. read() returns what has arrived, so that a
+    // line is taken as soon as its newline is in, and memchr finds the newline.
+    std::vector<char> buffer(1 << 16);
     std::string line;
-    while (std::getline(in, line)) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        take_line(line);
+    for (;;) {
+#ifdef _WIN32
+        const int n = _read(fd, buffer.data(), (unsigned) buffer.size());
+#else
+        const ssize_t n = ::read(fd, buffer.data(), buffer.size());
+#endif
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        const char * at = buffer.data();
+        const char * const end = at + n;
+        for (const char * newline; (newline = (const char *) std::memchr(at, '\n', (size_t) (end - at))) != nullptr; at = newline + 1) {
+            line.append(at, newline);
+            std::lock_guard<std::mutex> lock(mutex_);
+            take_line(line);
+            line.clear();
+        }
+        line.append(at, end);
     }
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!line.empty()) take_line(line);
     closed_ = true;
     changed_.notify_all();
 }
