@@ -2,8 +2,10 @@
  * The recognition half of speech-api-check: the C API with a recognition model, through the shared libspeech. Loads the
  * model without a warm-up, compares the information read without loading with the loaded model's, refuses each option's
  * values with the category and the option's name, recognizes the audio of each dump of reference/fastconformer/dump.py,
- * reference/qwen3-asr/dump.py or reference/nemotron-transcribe/dump.py, the last with the prompt its request gives or
- * with speakers for the model card's prompt for speaker tags, its text then without the tags, and compares the text
+ * reference/qwen3-asr/dump.py or reference/nemotron-transcribe/dump.py, the first with the transcript mode its meta.json
+ * names where that is not the model's default and, for a dump of dump.py --stream, with the chunk_size_ms and
+ * right_context_ms it names, the last with the prompt its request gives or with speakers for the
+ * model card's prompt for speaker tags, its text then without the tags, and compares the text
  * with the dump's text byte for byte, the stop with the dump's, at the model's limit where qwen-asr's decoding of a
  * part reached max_new_tokens, and the languages with the one qwen-asr parsed, or those it merged from the parts of an
  * input it split, by their tags, or with none for a dump of FastConformer or Nemotron 3.5 Transcribe, which write no
@@ -14,9 +16,16 @@
  * model's default and compares the text and the languages with those in the dump's folder of the decoding's name, which
  * reference/fastconformer/dump.py --greedy writes for an RNN-T's greedy decoding, recognizes the audio with each
  * decoding and decode_on_cpu the other way than the model's default where it takes it and compares the text with the
- * dump's of the decoding, recognizes audio at three times the model's rate, refuses what a recognition cannot take,
+ * dump's of the decoding, recognizes the audio of a dump of reference/fastconformer/dump_streaming.py at each chunk and
+ * with each prompt it streamed with, with chunk_size_ms and the language, and compares the text with the one NeMo's
+ * strip_lang_tags leaves and the language with that of the last tag NeMo's decoding wrote, recognizes audio at three
+ * times the model's rate, refuses what a recognition cannot take,
  * speakers with a prompt among it, and runs a request it refused before its work again, reports and stops on progress,
- * and cancels a request from another thread while it runs, its result then without text or language.
+ * and cancels a request from another thread while it runs, its result then without text or language. A model with focus
+ * mode takes the voices of --voice NAME=FILE, each a voice file or a WAVE file, and recognizes the audio of each dump
+ * of dump.py --speaker with the voice named after the dump's speaker; it refuses a voice file made with a loudness. A
+ * model that takes chunk_size_ms takes each dump's audio a piece at a time as well (speech-api-transcription-stream.c),
+ * and any other refuses a transcription of audio given so.
  */
 
 #include <stdlib.h>
@@ -26,10 +35,13 @@
 #include "speech.h"
 
 #define MAX_DUMPS 16
+#define MAX_VOICES 8
 
 /**
  * What a recognition asks besides its audio: timestamps, and a language, a prompt and a decoding where they are not
- * NULL, decode_on_cpu where it is 0 or 1 rather than -1, a draft where it is not NULL, and speakers where it is 1.
+ * NULL, decode_on_cpu where it is 0 or 1 rather than -1, a draft where it is not NULL, speakers where it is 1,
+ * chunk_size_ms where it is above 0, a transcript mode and a voice where they are not NULL, and right_context_ms where it
+ * is not NULL.
  */
 typedef struct {
     int timestamps;
@@ -39,6 +51,10 @@ typedef struct {
     int decode_on_cpu;
     const char * draft;
     int speakers;
+    int chunk_size_ms;
+    const char * transcript_mode;
+    const char * voice;
+    const int * right_context_ms;
 } Asked;
 
 /**
@@ -79,6 +95,10 @@ static speech_status recognize(speech_model * model, const float * samples, size
         (asked.decode_on_cpu >= 0 && speech_request_set_bool(r, SPEECH_OPT_DECODE_ON_CPU, asked.decode_on_cpu) != SPEECH_OK) ||
         (asked.draft && speech_request_set_string(r, SPEECH_OPT_DRAFT, asked.draft) != SPEECH_OK) ||
         (asked.speakers && speech_request_set_bool(r, SPEECH_OPT_SPEAKERS, 1) != SPEECH_OK) ||
+        (asked.chunk_size_ms > 0 && speech_request_set_int(r, SPEECH_OPT_CHUNK_SIZE_MS, asked.chunk_size_ms) != SPEECH_OK) ||
+        (asked.transcript_mode && speech_request_set_string(r, SPEECH_OPT_TRANSCRIPT_MODE, asked.transcript_mode) != SPEECH_OK) ||
+        (asked.voice && speech_request_set_string(r, SPEECH_OPT_VOICE, asked.voice) != SPEECH_OK) ||
+        (asked.right_context_ms && speech_request_set_int(r, SPEECH_OPT_RIGHT_CONTEXT_MS, *asked.right_context_ms) != SPEECH_OK) ||
         (progress && speech_request_set_progress(r, record_progress, progress) != SPEECH_OK)) {
         fail("a request's audio or option");
         speech_request_free(r);
@@ -326,6 +346,41 @@ static int nemotron_request(const speech_model_info * info, const char * dump, c
     return ok ? 0 : 1;
 }
 
+/** Whether the model streams chunk by chunk, whose dumps are those of reference/fastconformer/dump_streaming.py. */
+static int streaming_model(const speech_model_info * info) {
+    const char * attention = meta_of(info, "fastconformer.encoder.attention");
+    return attention && !strcmp(attention, "\"rel_pos_chunked\"");
+}
+
+/** The milliseconds of `frames` encoder frames of a streaming model: the hop length times the subsampling factor. */
+static int streaming_ms(const speech_model_info * info, long frames) {
+    const char * hop = meta_of(info, "fastconformer.frontend.hop_length");
+    const char * factor = meta_of(info, "fastconformer.encoder.subsampling_factor");
+    if (!hop || !factor) return 0;
+    return (int) (frames * atol(hop) * atol(factor) * 1000 / speech_model_info_sample_rate(info));
+}
+
+/**
+ * The language of the last language tag NeMo's decoding wrote, its two letters from the "tags" of the meta.json in
+ * `folder` of a dump of reference/fastconformer/dump_streaming.py, "" for none; the caller frees it.
+ */
+static char * tag_language(const char * folder) {
+    char path[4096 + 16];
+    size_t size = 0;
+    snprintf(path, sizeof path, "%s/meta.json", folder);
+    char * meta = read_whole(path, &size);
+    char * out = (char *) calloc(3, 1);
+    const char * tags = meta ? strstr(meta, "\"tags\": [") : NULL;
+    const char * end = tags ? strchr(tags, ']') : NULL;
+    const char * last = NULL;
+    for (const char * p = tags; p && p < end; p++) {
+        if (*p == '<') last = p;
+    }
+    if (last && last + 3 < end) memcpy(out, last + 1, 2);
+    free(meta);
+    return out;
+}
+
 /** The string member `key` of the meta.json in `folder`, which the caller frees, or NULL as json_string_member() gives it. */
 static char * meta_member(const char * folder, const char * key) {
     char path[4096 + 16];
@@ -335,6 +390,22 @@ static char * meta_member(const char * folder, const char * key) {
     char * out = meta ? json_string_member(meta, key) : NULL;
     free(meta);
     return out;
+}
+
+/** Whether the meta.json in `folder` has the integer member `key`, which goes to `value`. */
+static int meta_integer(const char * folder, const char * key, int * value) {
+    char path[4096 + 16], pattern[128];
+    size_t size = 0;
+    snprintf(path, sizeof path, "%s/meta.json", folder);
+    snprintf(pattern, sizeof pattern, "\"%s\": ", key);
+    char * meta = read_whole(path, &size);
+    const char * at = meta ? strstr(meta, pattern) : NULL;
+    char * end = NULL;
+    const long read = at ? strtol(at + strlen(pattern), &end, 10) : 0;
+    const int found = at && end != at + strlen(pattern);
+    if (found) *value = (int) read;
+    free(meta);
+    return found;
 }
 
 /**
@@ -449,8 +520,23 @@ static int check_refusals(speech_model * model, const char * model_path, const f
     if (speech_model_get_info(model, &info) != SPEECH_OK) return fail("speech_model_get_info");
     const int takes_prompt = speech_model_info_takes(info, SPEECH_OPT_PROMPT), takes_timestamps = speech_model_info_takes(info, SPEECH_OPT_TIMESTAMPS);
     // A request refused before its work is fixed and run again: one with a prompt whose tokens, beside the audio's and
-    // the most the model writes, are more than the decoder's positions, or, for a model that takes no prompt, one of
-    // less audio than the model recognizes.
+    // the most the model writes, are more than the decoder's positions, for a model that takes a chunk, which pads any
+    // audio to an encoder frame and recognizes it, one of a chunk within the option's range that the model does not
+    // stream in, fixed with the default chunk or, for a model whose chunk has no default (Haas-ja-v1.5, which streams
+    // only when asked to), the least, or, for another model that takes no prompt, one of less audio than the model
+    // recognizes. A model that hears its
+    // audio with silence on either side, as Kanaria and reazonspeech-v2 do, recognizes audio of any length, so that its
+    // request of 100 samples runs and is then refused a second run.
+    const int takes_chunk = speech_model_info_takes(info, SPEECH_OPT_CHUNK_SIZE_MS);
+    int64_t chunk_ms = 0;
+    double least = 0, most = 0;
+    int exclusive = 0;
+    if (takes_chunk && ((speech_model_info_option_has_default(info, SPEECH_OPT_CHUNK_SIZE_MS) &&
+                         speech_model_info_option_default_int(info, SPEECH_OPT_CHUNK_SIZE_MS, &chunk_ms) != SPEECH_OK) ||
+                        speech_model_info_option_range(info, SPEECH_OPT_CHUNK_SIZE_MS, &least, &most, &exclusive) != SPEECH_OK)) {
+        return fail("the default or range of chunk_size_ms");
+    }
+    if (takes_chunk && !chunk_ms) chunk_ms = (int64_t) least;
     char * long_prompt = NULL;
     if (takes_prompt) {
         const size_t words = 70000;
@@ -458,16 +544,27 @@ static int check_refusals(speech_model * model, const char * model_path, const f
         for (size_t i = 0; i < words; i++) memcpy(long_prompt + 5 * i, " word", 5);
         long_prompt[words * 5] = '\0';
     }
-    if (speech_request_new(model, &r) != SPEECH_OK || speech_request_set_audio(r, samples, takes_prompt ? n : 100, rate) != SPEECH_OK ||
-        (takes_prompt && speech_request_set_string(r, SPEECH_OPT_PROMPT, long_prompt) != SPEECH_OK)) {
+    if (speech_request_new(model, &r) != SPEECH_OK || speech_request_set_audio(r, samples, takes_prompt || takes_chunk ? n : 100, rate) != SPEECH_OK ||
+        (takes_prompt && speech_request_set_string(r, SPEECH_OPT_PROMPT, long_prompt) != SPEECH_OK) ||
+        (takes_chunk && speech_request_set_int(r, SPEECH_OPT_CHUNK_SIZE_MS, (int64_t) least + 1) != SPEECH_OK)) {
         return fail("a request");
     }
-    ok &= (takes_prompt ? expect(speech_transcribe(r), SPEECH_ERROR_OUT_OF_RANGE, "prompt", "a prompt of 70000 words")
-                        : expect(speech_transcribe(r), SPEECH_ERROR_OUT_OF_RANGE, "audio", "100 samples of audio")) &&
-          (takes_prompt ? speech_request_set_string(r, SPEECH_OPT_PROMPT, "") : speech_request_set_audio(r, samples, n, rate)) == SPEECH_OK &&
-          expect(speech_transcribe(r), SPEECH_OK, NULL, takes_prompt ? "the same request run again without its prompt" : "the same request run again with its whole audio") &&
-          speech_result_text(speech_request_result(r))[0] != '\0' &&
-          expect(speech_transcribe(r), SPEECH_ERROR_INVALID_ARGUMENT, NULL, "the same request run again after its work");
+    const speech_status refused = speech_transcribe(r);
+    if (takes_prompt) {
+        ok &= expect(refused, SPEECH_ERROR_OUT_OF_RANGE, "prompt", "a prompt of 70000 words") && speech_request_set_string(r, SPEECH_OPT_PROMPT, "") == SPEECH_OK;
+    } else if (takes_chunk) {
+        ok &= expect(refused, SPEECH_ERROR_OUT_OF_RANGE, "chunk_size_ms", "a chunk the model does not stream in") &&
+              speech_request_set_int(r, SPEECH_OPT_CHUNK_SIZE_MS, chunk_ms) == SPEECH_OK;
+    } else if (refused != SPEECH_OK) {
+        ok &= expect(refused, SPEECH_ERROR_OUT_OF_RANGE, "audio", "100 samples of audio") && speech_request_set_audio(r, samples, n, rate) == SPEECH_OK;
+    }
+    if (refused == SPEECH_OK && !takes_prompt && !takes_chunk) {
+        ok &= expect(speech_transcribe(r), SPEECH_ERROR_INVALID_ARGUMENT, NULL, "a request of 100 samples run again after its work");
+    } else {
+        ok &= expect(speech_transcribe(r), SPEECH_OK, NULL, "the same request run again with what it was refused for set right") &&
+              speech_result_text(speech_request_result(r))[0] != '\0' &&
+              expect(speech_transcribe(r), SPEECH_ERROR_INVALID_ARGUMENT, NULL, "the same request run again after its work");
+    }
     speech_request_free(r);
     free(long_prompt);
     // A model that asks for speakers with a prompt of its own takes no prompt beside them, and says so before any work.
@@ -477,6 +574,35 @@ static int check_refusals(speech_model * model, const char * model_path, const f
             return fail("a request with speakers and a prompt");
         }
         ok &= expect(speech_transcribe(r), SPEECH_ERROR_OUT_OF_RANGE, "prompt", "speakers with a prompt");
+        speech_request_free(r);
+    }
+    // A model that streams when a request sets chunk_size_ms refuses right_context_ms without it and a right context
+    // that is not a whole number of its frames before the work, so that the same request runs, with keywords too.
+    if (speech_model_info_takes(info, SPEECH_OPT_RIGHT_CONTEXT_MS)) {
+        if (speech_request_new(model, &r) != SPEECH_OK || speech_request_set_audio(r, samples, n, rate) != SPEECH_OK ||
+            speech_request_set_int(r, SPEECH_OPT_RIGHT_CONTEXT_MS, 0) != SPEECH_OK) {
+            return fail("a request with right_context_ms");
+        }
+        ok &= expect(speech_transcribe(r), SPEECH_ERROR_INVALID_ARGUMENT, "right_context_ms", "right_context_ms without chunk_size_ms") &&
+              expect(speech_request_set_int(r, SPEECH_OPT_CHUNK_SIZE_MS, chunk_ms), SPEECH_OK, NULL, "chunk_size_ms after the refusal") &&
+              expect(speech_request_set_int(r, SPEECH_OPT_RIGHT_CONTEXT_MS, 1), SPEECH_OK, NULL, "a right context within the range") &&
+              expect(speech_transcribe(r), SPEECH_ERROR_OUT_OF_RANGE, "right_context_ms", "a right context of no whole frame") &&
+              expect(speech_request_set_int(r, SPEECH_OPT_RIGHT_CONTEXT_MS, 0), SPEECH_OK, NULL, "a right context of none") &&
+              (!speech_model_info_takes(info, SPEECH_OPT_KEYWORDS) ||
+               expect(speech_request_set_string(r, SPEECH_OPT_KEYWORDS, "Haas=ハース"), SPEECH_OK, NULL, "keywords with chunk_size_ms")) &&
+              expect(speech_transcribe(r), SPEECH_OK, NULL, "the same request streamed, with keywords where the model takes them");
+        speech_request_free(r);
+    }
+    // A stream of less audio than the frontend takes is refused before any of its steps reports its progress, so that
+    // the same request given the whole audio runs.
+    if (speech_model_info_takes(info, SPEECH_OPT_RIGHT_CONTEXT_MS)) {
+        if (speech_request_new(model, &r) != SPEECH_OK || speech_request_set_audio(r, samples, 200, rate) != SPEECH_OK ||
+            speech_request_set_int(r, SPEECH_OPT_CHUNK_SIZE_MS, chunk_ms) != SPEECH_OK) {
+            return fail("a stream of 200 samples");
+        }
+        ok &= expect(speech_transcribe(r), SPEECH_ERROR_OUT_OF_RANGE, "audio", "a stream of 200 samples") &&
+              expect(speech_request_set_audio(r, samples, n, rate), SPEECH_OK, NULL, "the whole audio after the refusal") &&
+              expect(speech_transcribe(r), SPEECH_OK, NULL, "the same stream given the whole audio");
         speech_request_free(r);
     }
     // A model that takes keywords refuses keywords_alpha without them, timestamps with them, keywords of blank lines
@@ -506,10 +632,15 @@ static int check_refusals(speech_model * model, const char * model_path, const f
         }
         speech_request_free(r);
     }
-    // A refused value leaves the one set before it.
-    const speech_option kept = takes_timestamps ? SPEECH_OPT_TIMESTAMPS : SPEECH_OPT_PROMPT;
+    // A refused value leaves the one set before it: timestamps, a prompt, or else a language, which every recognition
+    // model takes.
+    const speech_option kept = takes_timestamps                                   ? SPEECH_OPT_TIMESTAMPS
+                               : speech_model_info_takes(info, SPEECH_OPT_PROMPT) ? SPEECH_OPT_PROMPT
+                                                                                  : SPEECH_OPT_LANGUAGE;
     if (speech_request_new(model, &r) != SPEECH_OK || speech_request_set_audio(r, samples, n, rate) != SPEECH_OK ||
-        (takes_timestamps ? speech_request_set_bool(r, kept, 1) : speech_request_set_string(r, kept, "x")) != SPEECH_OK) {
+        (takes_timestamps                ? speech_request_set_bool(r, kept, 1)
+         : kept == SPEECH_OPT_PROMPT     ? speech_request_set_string(r, kept, "x")
+                                         : speech_request_set_string(r, kept, speech_model_info_language(info, 0))) != SPEECH_OK) {
         return fail("a request");
     }
     ok &= expect(speech_request_set_float(r, kept, 0), SPEECH_ERROR_INVALID_ARGUMENT, speech_option_name(kept), "a value of another type");
@@ -523,16 +654,39 @@ static int check_refusals(speech_model * model, const char * model_path, const f
     speech_request_free(r);
     size_t tokens = 0;
     ok &= expect(speech_model_info_text_tokens(info, "明日", &tokens), SPEECH_ERROR_UNSUPPORTED, NULL, "the tokens of a text for a recognition");
+    const int voice_files = speech_model_info_voice_files(info);
     speech_model_info_free(info);
-    ok &= expect(speech_voice_add(model, "voice", "voice.gguf"), SPEECH_ERROR_UNSUPPORTED, NULL, "a voice for a recognition");
-    ok &= expect(speech_voice_make(model_path, "reference.wav", "voice.gguf", NULL), SPEECH_ERROR_UNSUPPORTED, "model_path",
-                 "a voice file for a recognition model");
+    if (!voice_files) {
+        ok &= expect(speech_voice_add(model, "voice", "voice.gguf"), SPEECH_ERROR_UNSUPPORTED, NULL, "a voice for a recognition model without focus mode");
+        ok &= expect(speech_voice_make(model_path, "reference.wav", "voice.gguf", NULL), SPEECH_ERROR_UNSUPPORTED, "model_path",
+                     "a voice file for a recognition model without focus mode");
+        return ok ? 0 : 1;
+    }
+    // A voiceprint is made of recordings as they are, so a loudness is refused before any recording is read.
+    ok &= expect(speech_voice_add(model, "missing", "no-such-folder/voice.gguf"), SPEECH_ERROR_IO, "path", "a voice file that is not there");
+    speech_voice_params * voice = NULL;
+    if (speech_voice_params_new(&voice) != SPEECH_OK || speech_voice_params_add_reference(voice, "no-such-folder/reference.wav") != SPEECH_OK ||
+        speech_voice_params_set_loudness(voice, -16) != SPEECH_OK) {
+        return fail("voice parameters");
+    }
+    ok &= expect(speech_voice_make_from(model_path, voice, "voice.gguf", NULL), SPEECH_ERROR_INVALID_ARGUMENT, "loudness",
+                 "a voiceprint made at a loudness");
+    speech_voice_params_free(voice);
     return ok ? 0 : 1;
 }
 
-/** The checks of a loaded recognition model, which check_recognition() frees whatever they find. */
-static int check_loaded(speech_model * model, const char * model_path, const char ** dumps, int n_dumps) {
+/**
+ * The checks of a loaded recognition model, which check_recognition() frees whatever they find, after adding the
+ * `n_voices` voices of `names` from `paths`.
+ */
+static int check_loaded(speech_model * model, const char * model_path, const char ** dumps, int n_dumps, char ** names, char ** paths,
+                        int n_voices) {
     if (check_info_matches(model_path, model) != 0 || check_option_refusals(model) != 0) return 1;
+    for (int i = 0; i < n_voices; i++) {
+        const double start = now_seconds();
+        if (speech_voice_add(model, names[i], paths[i]) != SPEECH_OK) return fail("speech_voice_add");
+        printf("added the voice %s from %s in %.3f s\n", names[i], paths[i], now_seconds() - start);
+    }
     speech_model_info * info = NULL;
     if (speech_model_get_info(model, &info) != SPEECH_OK) return fail("speech_model_get_info");
     // The texts are compared with the dumps byte for byte, which quantized weights do not reproduce: Qwen3-ASR 0.6B in
@@ -545,13 +699,16 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
     }
     const int rate = speech_model_info_sample_rate(info);
     const char * use = meta_of(info, "speech.language_use");
-    if (speech_model_info_task(info) != SPEECH_TASK_RECOGNITION || speech_model_info_incremental(info) || speech_model_info_voice_count(info) ||
-        speech_model_info_voice_files(info) || speech_model_info_max_text_tokens(info) || rate <= 0 || speech_model_info_language_count(info) == 0 ||
+    if (speech_model_info_task(info) != SPEECH_TASK_RECOGNITION || speech_model_info_incremental(info) ||
+        speech_model_info_voice_count(info) != (size_t) n_voices || speech_model_info_voice_files(info) != speech_model_info_takes(info, SPEECH_OPT_VOICE) ||
+        (speech_model_info_voice_files(info) && !speech_model_info_voice_recordings(info)) || speech_model_info_max_text_tokens(info) || rate <= 0 || speech_model_info_language_count(info) == 0 ||
         !use || speech_model_info_option_steers(info, SPEECH_OPT_LANGUAGE) != !strcmp(use, "\"steers\"")) {
         fprintf(stderr, "FAIL: the recognition model is not described as speech.h declares\n");
         return 1;
     }
     const int timestamps = speech_model_info_takes(info, SPEECH_OPT_TIMESTAMPS);
+    // A model that takes chunk_size_ms takes its audio a piece at a time as well.
+    const int streams = speech_model_info_takes(info, SPEECH_OPT_CHUNK_SIZE_MS);
     const Asked plain = {timestamps, NULL, NULL, NULL, -1};
     const char * default_decoding = NULL;
     // The model's default of decode_on_cpu, or -1 for a model that does not take it.
@@ -565,6 +722,16 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
         return fail("the default of decoding");
     }
 
+    // A streaming model's request without options streams in the file's default chunk with its default prompt.
+    const int streaming = streaming_model(info);
+    const char * default_chunk = meta_of(info, "fastconformer.streaming.default_chunk_frames");
+    const int default_ms = streaming && default_chunk ? streaming_ms(info, atol(default_chunk)) : 0;
+    char * default_prompt = streaming ? meta_string(info, "fastconformer.prompt.default") : NULL;
+    if (streaming && (!default_ms || !default_prompt)) {
+        fprintf(stderr, "FAIL: the streaming model's information lacks its default chunk or prompt\n");
+        return 1;
+    }
+
     float * audio[MAX_DUMPS];
     size_t lengths[MAX_DUMPS];
     char * texts[MAX_DUMPS];
@@ -572,15 +739,49 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
     for (int d = 0; d < n_dumps; d++) {
         size_t n = 0, text_size = 0;
         char folder[4096], path[4096 + 16];
-        request_folder(dumps[d], "auto", folder, sizeof folder);
+        if (streaming) snprintf(folder, sizeof folder, "%s/%dms/%s", dumps[d], default_ms, default_prompt);
+        else request_folder(dumps[d], "auto", folder, sizeof folder);
         snprintf(path, sizeof path, "%s/text.txt", folder);
         audio[d] = read_audio(dumps[d], &n);
         lengths[d] = n;
         Asked asked = plain;
-        char * prompt = NULL;
+        int right_ms = 0;
+        char * prompt = NULL, * mode = NULL, * forced = NULL, * style = NULL;
+        // A dump of dump.py --speaker follows the speaker of its voiceprint, which a voice of the same name holds.
+        char * speaker = meta_member(dumps[d], "speaker");
+        if (speaker) {
+            int added = 0;
+            for (int v = 0; v < n_voices; v++) added |= !strcmp(names[v], speaker);
+            if (!added) {
+                fprintf(stderr, "FAIL: %s follows the speaker %s; give --voice %s=FILE, a voice file or a WAVE file of its enrollment\n", dumps[d], speaker,
+                        speaker);
+                return 1;
+            }
+            asked.voice = speaker;
+        }
         if (nemotron_dump(dumps[d])) {
             if (nemotron_request(info, dumps[d], &texts[d], &prompt, &asked.speakers) != 0) return 1;
             asked.prompt = prompt;
+        } else if (streaming) {
+            texts[d] = meta_member(folder, "text_stripped");
+        } else if ((mode = meta_member(dumps[d], "transcript_mode"))) {
+            // A dump of reference/cohere-transcribe/dump.py: its language, forced or null for auto, and its mode.
+            forced = meta_member(dumps[d], "language");
+            asked.language = forced;
+            asked.transcript_mode = mode;
+            texts[d] = read_whole(path, &text_size);
+        } else if ((style = meta_member(dumps[d], "mode"))) {
+            // A dump of reference/fastconformer/dump.py of a model with transcript modes, made in the mode it names.
+            const char * default_style = NULL;
+            if (speech_model_info_option_default_string(info, SPEECH_OPT_TRANSCRIPT_MODE, &default_style) != SPEECH_OK) {
+                return fail("the default of transcript_mode");
+            }
+            if (strcmp(style, default_style) != 0) asked.transcript_mode = style;
+            // A dump of dump.py --stream, streamed with the chunk and the right context it names.
+            if (meta_integer(dumps[d], "chunk_size_ms", &asked.chunk_size_ms) && meta_integer(dumps[d], "right_context_ms", &right_ms)) {
+                asked.right_context_ms = &right_ms;
+            }
+            texts[d] = read_whole(path, &text_size);
         } else {
             texts[d] = read_whole(path, &text_size);
         }
@@ -589,7 +790,11 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
             return 1;
         }
         const int split = split_dump(dumps[d]);
-        char * text = NULL, * languages = NULL, * want_languages = dump_languages(info, folder, split ? "language" : "parsed_language");
+        char * text = NULL, * languages = NULL;
+        // Cohere Transcribe writes no language: its result's language is the one forced, or none.
+        char * want_languages = streaming ? tag_language(folder)
+                                : mode    ? strcpy((char *) calloc(forced ? strlen(forced) + 1 : 1, 1), forced ? forced : "")
+                                          : dump_languages(info, folder, split ? "language" : "parsed_language");
         const speech_stop want_stop = dump_stop(folder, split);
         Progress progress;
         memset(&progress, 0, sizeof progress);
@@ -601,7 +806,8 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
         }
         if (recognize(model, audio[d], n, rate, asked, &progress, &text, &languages, &stop) != SPEECH_OK) return fail("speech_transcribe");
         const int equal = !strcmp(text, texts[d]) && stop == want_stop, same_languages = !strcmp(languages, want_languages);
-        printf("%s: %.2f s of audio in %.3f s, text %s, stop %s, languages %s (%s)\n", dumps[d], (double) n / rate, now_seconds() - start,
+        printf("%s%s%s: %.2f s of audio in %.3f s, text %s, stop %s, languages %s (%s)\n", dumps[d], speaker ? " with the voice " : "",
+               speaker ? speaker : "", (double) n / rate, now_seconds() - start,
                equal ? "equal to the dump's" : "DIFFERS", speech_stop_name(stop), same_languages ? "the dump's" : "DIFFER",
                languages[0] ? languages : "none");
         if (!equal) printf("  got  %s (%s)\n  want %s (%s)\n", text, speech_stop_name(stop), texts[d], speech_stop_name(want_stop));
@@ -610,6 +816,11 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
         free(text);
         free(languages);
         free(want_languages);
+        // The same audio given a piece at a time, for a model that streams.
+        if (streams) {
+            const StreamAsked pushed = {timestamps, asked.language, asked.transcript_mode, asked.voice, asked.chunk_size_ms, asked.right_context_ms};
+            ok = check_transcription_stream(model, audio[d], n, rate, dumps[d], pushed) == 0 && ok;
+        }
         // The same audio with the dump's text as its draft, whose tokens the model checks against those it writes.
         if (speech_model_info_takes(info, SPEECH_OPT_DRAFT)) {
             Asked drafted = asked;
@@ -624,7 +835,7 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
         // The other requests of a dump of reference/qwen3-asr/dump.py of an input it did not split: its language forced,
         // its prompt, and both.
         static const char * const others[] = {"forced", "auto-prompt", "forced-prompt"};
-        for (size_t k = 0; strcmp(folder, dumps[d]) != 0 && !split && k < sizeof others / sizeof others[0]; k++) {
+        for (size_t k = 0; !streaming && strcmp(folder, dumps[d]) != 0 && !split && k < sizeof others / sizeof others[0]; k++) {
             char request[4096], file[4096 + 16];
             request_folder(dumps[d], others[k], request, sizeof request);
             snprintf(file, sizeof file, "%s/meta.json", request);
@@ -664,8 +875,9 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
             snprintf(request, sizeof request, "%s/%s", dumps[d], decoding);
             snprintf(file, sizeof file, "%s/text.txt", request);
             char * want = read_whole(file, &text_size), * languages = NULL, * want_languages = dump_languages(info, request, "parsed_language");
-            const Asked asked = {timestamps, NULL, NULL, decoding, -1};
-            if (!want || !want_languages || recognize(model, audio[d], n, rate, asked, NULL, &text, &languages, NULL) != SPEECH_OK) {
+            Asked asked_decoding = {timestamps, NULL, NULL, decoding, -1};
+            asked_decoding.voice = asked.voice;
+            if (!want || !want_languages || recognize(model, audio[d], n, rate, asked_decoding, NULL, &text, &languages, NULL) != SPEECH_OK) {
                 fprintf(stderr, "FAIL: %s: no text.txt, or the audio cannot be recognized with the decoding %s\n", dumps[d], decoding);
                 return 1;
             }
@@ -686,9 +898,13 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
             const int other = decoding && strcmp(decoding, default_decoding) != 0;
             char file[4096 + 16];
             snprintf(file, sizeof file, "%s/%s/text.txt", dumps[d], other ? decoding : ".");
-            char * want = read_whole(file, &text_size);
-            const Asked asked = {timestamps, NULL, NULL, decoding, !decode_on_cpu};
-            if (!want || recognize(model, audio[d], n, rate, asked, NULL, &text, NULL, NULL) != SPEECH_OK) {
+            char * want = streaming ? meta_member(folder, "text_stripped") : read_whole(file, &text_size);
+            Asked elsewhere = {timestamps, NULL, NULL, decoding, !decode_on_cpu};
+            elsewhere.transcript_mode = asked.transcript_mode;
+            elsewhere.voice = asked.voice;
+            elsewhere.chunk_size_ms = asked.chunk_size_ms;
+            elsewhere.right_context_ms = asked.right_context_ms;
+            if (!want || recognize(model, audio[d], n, rate, elsewhere, NULL, &text, NULL, NULL) != SPEECH_OK) {
                 fprintf(stderr, "FAIL: %s: no %s, or the audio cannot be recognized with decode_on_cpu %s\n", dumps[d], file,
                         decode_on_cpu ? "false" : "true");
                 return 1;
@@ -701,11 +917,57 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
             free(text);
             free(want);
         }
+        // A streaming model's every chunk and prompt the dump streamed with, each asked with chunk_size_ms and the
+        // prompt's language.
+        char meta_path[4096 + 16];
+        snprintf(meta_path, sizeof meta_path, "%s/meta.json", dumps[d]);
+        char * clip = streaming ? read_whole(meta_path, &text_size) : NULL;
+        const char * chunk_list = meta_of(info, "fastconformer.streaming.chunk_frames");
+        const char * prompts = clip ? strstr(clip, "\"languages\": [") : NULL;
+        for (const char * c = streaming && chunk_list ? strchr(chunk_list, '[') : NULL; prompts && c && *c && *c != ']'; c++) {
+            if (*c < '0' || *c > '9') continue;
+            char * after = NULL;
+            const int chunk_ms = streaming_ms(info, strtol(c, &after, 10));
+            c = after - 1;
+            // The names of "languages": [...], from the first quote after its bracket.
+            const char * names_end = strchr(prompts, ']');
+            for (const char * q = strchr(strchr(prompts, '[') + 1, '"'); q && q < names_end;) {
+                const char * close = strchr(q + 1, '"');
+                char prompt_name[64] = {0}, request[4096];
+                memcpy(prompt_name, q + 1, (size_t) (close - q - 1) < sizeof prompt_name - 1 ? (size_t) (close - q - 1) : sizeof prompt_name - 1);
+                q = strchr(close + 1, '"');
+                snprintf(request, sizeof request, "%s/%dms/%s", dumps[d], chunk_ms, prompt_name);
+                char * want = meta_member(request, "text_stripped"), * want_tag = tag_language(request), * got_languages = NULL;
+                if (!want) {
+                    free(want_tag);
+                    continue;
+                }
+                Asked chunked = plain;
+                chunked.language = prompt_name;
+                chunked.chunk_size_ms = chunk_ms;
+                if (recognize(model, audio[d], n, rate, chunked, NULL, &text, &got_languages, NULL) != SPEECH_OK) return fail("speech_transcribe with chunk_size_ms");
+                const int same = !strcmp(text, want), same_languages = !strcmp(got_languages, want_tag);
+                printf("  chunk_size_ms %d, language %s: text %s, languages %s (%s)\n", chunk_ms, prompt_name, same ? "equal to the dump's" : "DIFFERS",
+                       same_languages ? "the dump's" : "DIFFER", got_languages[0] ? got_languages : "none");
+                if (!same) printf("    got  %s\n    want %s\n", text, want);
+                ok = ok && same && same_languages;
+                free(text);
+                free(want);
+                free(want_tag);
+                free(got_languages);
+            }
+        }
+        free(clip);
         free(prompt);
+        free(mode);
+        free(forced);
+        free(style);
+        free(speaker);
         if (texts[d][0] && (shortest < 0 || n < lengths[shortest])) shortest = d;
         if (n > lengths[longest]) longest = d;
     }
     speech_model_info_free(info);
+    free(default_prompt);
     if (!ok || shortest < 0) {
         fprintf(stderr, "FAIL: a text differs from the dump's, the progress does not rise, or no dump has a text\n");
         return 1;
@@ -723,6 +985,14 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
     free(text);
     free(tripled);
     if (check_refusals(model, model_path, audio[shortest], n, rate) != 0) return 1;
+    if (streams ? check_transcription_stream_once(model, audio[shortest], n, rate) != 0 : check_transcription_refused(model, rate) != 0) {
+        return 1;
+    }
+
+    // The text of the shortest audio with no option set, which the request after a cancelled one must give again: a
+    // dump's own text may be that of a forced language or mode.
+    char * before = NULL;
+    if (recognize(model, audio[shortest], n, rate, plain, NULL, &before, NULL, NULL) != SPEECH_OK) return fail("speech_transcribe");
 
     Progress stopping;
     memset(&stopping, 0, sizeof stopping);
@@ -762,13 +1032,13 @@ static int check_loaded(speech_model * model, const char * model_path, const cha
     }
     speech_request_free(r);
 
-    if (recognize(model, audio[shortest], n, rate, (Asked){0, NULL, NULL, NULL, -1}, NULL, &text, NULL, NULL) != SPEECH_OK ||
-        strcmp(text, texts[shortest]) != 0) {
-        fprintf(stderr, "FAIL: the request after a cancelled one does not give its text\n");
+    if (recognize(model, audio[shortest], n, rate, plain, NULL, &text, NULL, NULL) != SPEECH_OK || strcmp(text, before) != 0) {
+        fprintf(stderr, "FAIL: the request after a cancelled one does not give the text it gave before\n");
         return 1;
     }
-    printf("the request after the cancelled one gives its text\n");
+    printf("the request after the cancelled one gives the text it gave before\n");
     free(text);
+    free(before);
     for (int d = 0; d < n_dumps; d++) {
         free(audio[d]);
         free(texts[d]);
@@ -781,10 +1051,16 @@ int check_recognition(int argc, char ** argv) {
     speech_load_params * params = NULL;
     if (speech_load_params_new(&params) != SPEECH_OK) return fail("speech_load_params_new");
     const char * dumps[MAX_DUMPS];
-    int n_dumps = 0;
+    char * names[MAX_VOICES], * paths[MAX_VOICES];
+    int n_dumps = 0, n_voices = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--device") && i + 1 < argc) {
             if (speech_load_params_set_device(params, argv[++i]) != SPEECH_OK) return fail("speech_load_params_set_device");
+        } else if (!strcmp(argv[i], "--voice") && i + 1 < argc && strchr(argv[i + 1], '=') && n_voices < MAX_VOICES) {
+            names[n_voices] = argv[++i];
+            paths[n_voices] = strchr(argv[i], '=') + 1;
+            paths[n_voices][-1] = '\0';
+            n_voices++;
         } else if (argv[i][0] != '-' && n_dumps < MAX_DUMPS) {
             dumps[n_dumps++] = argv[i];
         } else {
@@ -802,7 +1078,7 @@ int check_recognition(int argc, char ** argv) {
     if (speech_model_load(model_path, params, &model) != SPEECH_OK) return fail("speech_model_load");
     speech_load_params_free(params);
     printf("loaded without a warm-up in %.2f s\n", now_seconds() - load_start);
-    const int status = check_loaded(model, model_path, dumps, n_dumps);
+    const int status = check_loaded(model, model_path, dumps, n_dumps, names, paths, n_voices);
     speech_model_free(model);
     if (status == 0) printf("ok\n");
     return status;

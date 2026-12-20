@@ -5,7 +5,6 @@
 #include <cstdio>
 #include <deque>
 #include <functional>
-#include <istream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -69,13 +68,18 @@ class Inbox {
 public:
     /**
      * `at_once` gives the terminal message of an info or a count_tokens, which only read the model's information and
-     * so are answered as they arrive rather than in turn behind a running request.
+     * so are answered as they arrive rather than in turn behind a running request. `continues_audio` says whether a
+     * synthesis model takes the audio a speech continues, as chunks before its synthesize.
      */
-    Inbox(Protocol & protocol, speech_task task, std::string model_name, std::function<std::string(const Job &)> at_once)
-        : protocol_(protocol), task_(task), model_name_(std::move(model_name)), at_once_(std::move(at_once)) {}
+    Inbox(Protocol & protocol, speech_task task, bool continues_audio, std::string model_name, std::function<std::string(const Job &)> at_once)
+        : protocol_(protocol), task_(task), continues_audio_(continues_audio), model_name_(std::move(model_name)), at_once_(std::move(at_once)) {}
 
-    /** Reads stdin's lines until it closes, answering at once those it refuses, and queues the rest. */
-    void read(std::istream & in);
+    /**
+     * Reads the lines of the file descriptor `fd`, stdin, until it closes, answering at once those it refuses, and
+     * queues the rest. A line is the bytes before a newline, any carriage return kept, and the bytes after the last
+     * newline once it closes.
+     */
+    void read(int fd);
 
     /** The next job, waiting for one; false once stdin has closed and every job has been taken. */
     bool take(Job & job);
@@ -96,7 +100,7 @@ public:
     /** Sends the request's terminal message and forgets the request. */
     void finish(const Job & job, const std::string & line);
 
-    /** Answers each request still collecting chunks once stdin has closed, which no transcribe or enhance can follow. */
+    /** Answers each request still collecting chunks once stdin has closed, which no transcribe, enhance or synthesize can follow. */
     void close_collecting();
 
 private:
@@ -117,6 +121,7 @@ private:
 
     Protocol & protocol_;
     speech_task task_;
+    bool continues_audio_;
     std::string model_name_;
     std::function<std::string(const Job &)> at_once_;
     std::mutex mutex_;

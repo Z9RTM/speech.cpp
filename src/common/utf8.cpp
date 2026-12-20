@@ -1,5 +1,9 @@
 #include "utf8.h"
 
+#ifdef _WIN32
+#include <filesystem>
+#endif
+
 namespace {
 
 /**
@@ -86,4 +90,19 @@ std::string replace_invalid_utf8(const std::string & s) {
         i += len;
     }
     return out;
+}
+
+FILE * open_file(const std::string & path, const char * mode) {
+#ifdef _WIN32
+    std::wstring wmode;
+    for (const char * p = mode; *p; p++) wmode += (wchar_t) (unsigned char) *p;
+#ifdef _MSC_VER
+    FILE * f = nullptr;
+    return _wfopen_s(&f, std::filesystem::u8path(path).c_str(), wmode.c_str()) == 0 ? f : nullptr;
+#else
+    return _wfopen(std::filesystem::u8path(path).c_str(), wmode.c_str());
+#endif
+#else
+    return std::fopen(path.c_str(), mode);
+#endif
 }

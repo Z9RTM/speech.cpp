@@ -17,8 +17,8 @@
 #include <unistd.h>
 #endif
 
-#include "ggml.h"
 #include "speech.h"
+#include "utf8.h"
 
 namespace {
 
@@ -103,7 +103,7 @@ Output::Output(const std::string & path, FILE * out) : path_(path) {
         file_ = out;
         return;
     }
-    file_ = ggml_fopen(path.c_str(), "wb");
+    file_ = open_file(path, "wb");
     if (!file_) throw io_failure("cannot write " + path + "; check that its folder exists and is writable");
 }
 

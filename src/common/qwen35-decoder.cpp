@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 
 #include "error.h"
+#include "expert-placement.h"
 
 namespace {
 
@@ -70,10 +72,12 @@ Qwen35Decoder::Qwen35Decoder(const ModelFile & m, const std::string & prefix, gg
     key_dim_ = m.size(x + "linear_key_head_dim");
     value_dim_ = m.size(x + "linear_value_head_dim");
     conv_width_ = m.size(x + "linear_conv_kernel_dim");
-    if (m.has(x + "num_experts")) {
+    if (m.has(x + "num_experts") && m.u32(x + "num_experts") > 0) {
         experts_ = m.size(x + "num_experts");
         used_ = m.size(x + "num_experts_per_tok");
         norm_topk_ = m.boolean(x + "norm_topk_prob");
+        selection_bias_ = m.has(x + "expert_selection_bias") && m.boolean(x + "expert_selection_bias");
+        expert_scales_ = m.has(x + "expert_scales") && m.boolean(x + "expert_scales");
     }
     eps_ = m.f32(x + "rms_norm_eps");
     rope_theta_ = m.f32(x + "rope_theta");
@@ -83,6 +87,7 @@ Qwen35Decoder::Qwen35Decoder(const ModelFile & m, const std::string & prefix, gg
     const int64_t channels = 2 * (int64_t) key_heads_ * key_dim_ + (int64_t) value_heads_ * value_dim_;
     states_ = std::make_unique<States>(backend_, delta_layers, key_dim_, value_dim_, value_heads_, conv_width_, channels);
     kept_ = std::make_unique<States>(backend_, delta_layers, key_dim_, value_dim_, value_heads_, conv_width_, channels);
+    refuse_unsupported_experts();
     allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
     if (cpu) {
         ggml_backend_t backends[] = {backend_, cpu};
@@ -91,6 +96,22 @@ Qwen35Decoder::Qwen35Decoder(const ModelFile & m, const std::string & prefix, gg
         sched_ = ggml_backend_sched_new(backends, nullptr, 2, 32768, false, false);
         if (!sched_) throw Error(Fault::OutOfMemory, "cannot create the scheduler of the text model's graphs");
     }
+}
+
+void Qwen35Decoder::refuse_unsupported_experts() const {
+    if (experts_ == 0) return;
+    refuse_experts_device_cannot_compute(m_, backend_, [&](const std::string & name) {
+        const int l = layer_of(name);
+        if (l < first_ || l >= last_) return false;
+        // Experts the CPU holds are computed there, which takes every type.
+        ggml_tensor * w = m_.tensor(name);
+        return !w->buffer || ggml_backend_supports_buft(backend_, ggml_backend_buffer_get_type(w->buffer));
+    });
+}
+
+void Qwen35Decoder::compute(Graph & g) {
+    if (sched_) g.compute(sched_);
+    else g.compute(backend_, allocr_);
 }
 
 Qwen35Decoder::~Qwen35Decoder() {
@@ -152,12 +173,17 @@ ggml_tensor * Qwen35Decoder::delta_mixer(Graph & g, int l, ggml_tensor * x) {
 
     // The causal convolution runs over the rows before these, whose inputs the state keeps, and these.
     ggml_tensor * qkv = mul_mat(c, m_.tensor(p + "ssm_in_qkv"), x);
-    ggml_tensor * rows = ggml_concat(c, conv_state, ggml_cont(c, ggml_transpose(c, qkv)), 0);
+    // A single row is its own transpose, which a reshape gives without a copy.
+    ggml_tensor * columns = n == 1 ? ggml_reshape_2d(c, qkv, 1, channels) : ggml_cont(c, ggml_transpose(c, qkv));
+    ggml_tensor * rows = ggml_concat(c, conv_state, columns, 0);
     g.copy(ggml_view_2d(c, rows, conv_width_ - 1, channels, rows->nb[1], (size_t) n * rows->nb[0]), conv_state);
     ggml_tensor * mixed = ggml_silu(c, ggml_ssm_conv(c, ggml_reshape_3d(c, rows, conv_width_ - 1 + n, channels, 1), m_.tensor(p + "ssm_conv1d")));
     mixed = ggml_reshape_2d(c, mixed, channels, n);
+    // The heads of one row lie together and are read as they are; the rows of a block interleave them with the rest of
+    // each row, which a copy gathers.
+    const auto contiguous = [&](ggml_tensor * t) { return ggml_is_contiguous(t) ? t : ggml_cont(c, t); };
     const auto heads = [&](int64_t offset, int64_t dim, int64_t count) {
-        return ggml_cont(c, ggml_view_3d(c, mixed, dim, count, n, (size_t) dim * sizeof(float), mixed->nb[1], (size_t) offset * sizeof(float)));
+        return contiguous(ggml_view_3d(c, mixed, dim, count, n, (size_t) dim * sizeof(float), mixed->nb[1], (size_t) offset * sizeof(float)));
     };
     // The official l2norm(), x * rsqrt(sum(x^2) + eps), is RMSNorm with eps / dim divided by sqrt(dim).
     const auto l2 = [&](ggml_tensor * t) { return ggml_scale(c, ggml_rms_norm(c, t, kL2Eps / (float) key_dim_), 1.0f / std::sqrt((float) key_dim_)); };
@@ -187,7 +213,7 @@ ggml_tensor * Qwen35Decoder::delta_mixer(Graph & g, int l, ggml_tensor * x) {
                                       (size_t) value_dim_ * value_heads_ * sizeof(float), 0);
     g.copy(ggml_view_3d(c, out, key_dim_, value_dim_, value_heads_, state->nb[1], state->nb[2], outputs * sizeof(float)), state);
     ggml_tensor * z = ggml_reshape_3d(c, mul_mat(c, m_.tensor(p + "ssm_in_z"), x), value_dim_, value_heads_, n);
-    core = ggml_mul(c, ggml_mul(c, ggml_rms_norm(c, ggml_cont(c, core), eps_), m_.tensor(p + "ssm_norm")), ggml_silu(c, z));
+    core = ggml_mul(c, ggml_mul(c, ggml_rms_norm(c, contiguous(core), eps_), m_.tensor(p + "ssm_norm")), ggml_silu(c, z));
     return mul_mat(c, m_.tensor(p + "ssm_out"), ggml_reshape_2d(c, core, (int64_t) value_heads_ * value_dim_, n));
 }
 
@@ -197,21 +223,30 @@ ggml_tensor * Qwen35Decoder::experts(Graph & g, int l, ggml_tensor * x, ggml_ten
     const int64_t n = x->ne[1];
     *router = mul_mat(c, m_.tensor(p + "ffn_gate_inp"), x);
     ggml_tensor * probabilities = ggml_soft_max(c, *router);
-    ggml_tensor * chosen = ggml_top_k(c, probabilities, used_);
+    // A model with a selection bias chooses its experts by the logits plus the bias, and mixes them by the
+    // probabilities of the logits alone; softmax keeps the order of the logits, so without a bias either chooses alike.
+    ggml_tensor * chosen = ggml_top_k(c, selection_bias_ ? ggml_add(c, *router, m_.tensor(p + "ffn_exp_probs_b")) : probabilities, used_);
     ggml_tensor * weights = ggml_get_rows(c, ggml_reshape_3d(c, probabilities, 1, experts_, n), chosen);
     if (norm_topk_) weights = ggml_div(c, weights, ggml_reshape_3d(c, ggml_sum_rows(c, ggml_reshape_2d(c, weights, used_, n)), 1, 1, n));
     ggml_tensor * rows = ggml_reshape_3d(c, x, h_, 1, n);
-    ggml_tensor * gate = mul_mat_id(c, m_.tensor(p + "ffn_gate_exps"), rows, chosen);
-    ggml_tensor * up = mul_mat_id(c, m_.tensor(p + "ffn_up_exps"), rows, chosen);
-    ggml_tensor * down = mul_mat_id(c, m_.tensor(p + "ffn_down_exps"), ggml_mul(c, ggml_silu(c, gate), up), chosen);
+    // An NVFP4 expert's blocks hold its weights over a scale of its own, by which its products are multiplied.
+    const auto scaled = [&](ggml_tensor * product, const std::string & name) {
+        if (!expert_scales_) return product;
+        // The scales of the chosen experts, taken by the ids of every row at once from the one row of scales.
+        ggml_tensor * scales = ggml_get_rows(c, ggml_reshape_2d(c, m_.tensor(p + name + "_scale"), 1, experts_), ggml_reshape_1d(c, chosen, used_ * n));
+        return ggml_mul(c, product, ggml_reshape_3d(c, scales, 1, used_, n));
+    };
+    ggml_tensor * gate = scaled(mul_mat_id(c, m_.tensor(p + "ffn_gate_exps"), rows, chosen), "ffn_gate_exps");
+    ggml_tensor * up = scaled(mul_mat_id(c, m_.tensor(p + "ffn_up_exps"), rows, chosen), "ffn_up_exps");
+    ggml_tensor * down = scaled(mul_mat_id_f32_activations(c, m_.tensor(p + "ffn_down_exps"), ggml_mul(c, ggml_silu(c, gate), up), chosen), "ffn_down_exps");
     down = ggml_mul(c, down, weights);
     ggml_tensor * sum = nullptr;
     for (int e = 0; e < used_; e++) {
         ggml_tensor * one = ggml_view_2d(c, down, h_, n, down->nb[2], (size_t) e * down->nb[1]);
         sum = sum ? ggml_add(c, sum, one) : one;
     }
-    ggml_tensor * shared = mul_mat(c, m_.tensor(p + "ffn_down_shexp"),
-                                   ggml_mul(c, ggml_silu(c, mul_mat(c, m_.tensor(p + "ffn_gate_shexp"), x)), mul_mat(c, m_.tensor(p + "ffn_up_shexp"), x)));
+    ggml_tensor * shared = mul_mat_f32_activations(c, m_.tensor(p + "ffn_down_shexp"),
+                                                   ggml_mul(c, ggml_silu(c, mul_mat(c, m_.tensor(p + "ffn_gate_shexp"), x)), mul_mat(c, m_.tensor(p + "ffn_up_shexp"), x)));
     shared = ggml_mul(c, shared, ggml_sigmoid(c, mul_mat(c, m_.tensor(p + "ffn_gate_inp_shexp"), x)));
     return ggml_add(c, sum, shared);
 }
@@ -219,7 +254,7 @@ ggml_tensor * Qwen35Decoder::experts(Graph & g, int l, ggml_tensor * x, ggml_ten
 ggml_tensor * Qwen35Decoder::dense(Graph & g, int l, ggml_tensor * x) {
     ggml_context * c = g.ctx();
     const std::string p = layer_name(l);
-    return mul_mat(c, m_.tensor(p + "ffn_down"), ggml_mul(c, ggml_silu(c, mul_mat(c, m_.tensor(p + "ffn_gate"), x)), mul_mat(c, m_.tensor(p + "ffn_up"), x)));
+    return mul_mat_f32_activations(c, m_.tensor(p + "ffn_down"), ggml_mul(c, ggml_silu(c, mul_mat(c, m_.tensor(p + "ffn_gate"), x)), mul_mat(c, m_.tensor(p + "ffn_up"), x)));
 }
 
 std::vector<float> Qwen35Decoder::run(const std::vector<float> & input, int64_t n, Qwen35Stages * stages) {

@@ -8,8 +8,9 @@ speech.audio.done with the seed, the samples and the stop reason, a drawn seed t
 with its status, type, param and code: the server's own (a member it does not have, a value of the wrong type, no
 input, a format it does not give, a body that is not JSON) and the library's mapped by category (a value it does not
 take, out of range or not taken, an empty or too long input, a voice left out), on a wav and on a stream, Qwen3-TTS's
-and Drama 3's sampling options, and OpenAI's instructions followed by a model that takes them and refused by one that
-does not. For a
+and Drama 3's sampling options, OpenAI's instructions followed by a model that takes them and refused by one that
+does not, and speech.cpp's original_audio continued by a model that takes it, with its errors, and refused by one that
+does not; a long paragraph's first audio before its end on a model that speaks it a sentence or a piece at a time. For a
 recognition model: json and text with X-Speech-Stop for each dump of reference/fastconformer/dump.py or
 reference/qwen3-asr/dump.py, each other request a Qwen3-ASR dump holds with its language and its prompt as form fields
 and each decoding other than the default that a FastConformer dump holds as the form field decoding, json without any
@@ -21,7 +22,7 @@ granularity, its words with the word granularity, both with both, and those gran
 or where the model cannot time its text the reason and no segments; for a Nemotron 3.5 Transcribe dump of the model
 card's prompt for speaker tags, diarized_json of the model's own speakers, labeled in the order they first speak, and
 its refusal of chunking_strategy; WAV at three times the model's rate, and the errors of a file that is not WAV or
-cannot be read, a language, a prompt, a decoding, keywords, a member and a granularity it does not take, a keyword of two
+cannot be read, a language, a prompt, a decoding, a transcript mode, keywords, a member and a granularity it does not take, a keyword of two
 lines or without a written form, blank keywords alone, keywords_alpha and keywords_guard of another type, out of range or without keywords, a
 granularity with keywords, given or the server's flag, verbose_json without segments with the server's keywords, and
 audio the library cannot take.
@@ -91,8 +92,9 @@ SERVER_VAD = ([("chunking_strategy[type]", "server_vad"), ("chunking_strategy[th
               ["--threshold", "0.6", "--speech-pad-ms", "200", "--min-silence-duration-ms", "700"])
 
 
-def wav_file(samples, at_rate):
-    pcm = array.array("h", [max(-32768, min(32767, round(x * 32768))) for x in samples]).tobytes()
+def wav_file(samples, at_rate, pcm=False):
+    """A 16-bit WAV file of float samples, or of 16-bit ones with `pcm`."""
+    pcm = (samples if pcm else array.array("h", [max(-32768, min(32767, round(x * 32768))) for x in samples])).tobytes()
     return (b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, at_rate, at_rate * 2, 2, 16)
             + b"data" + struct.pack("<I", len(pcm)) + pcm)
 
@@ -245,7 +247,10 @@ elif info["task"] == "synthesis":
     for id, text in texts:
         assert wav_data(post_json("/v1/audio/speech", {"input": text, "voice": voice, "seed": 11})[2]) == spoken[id], f"{id}: not the worker's audio"
     print("a text of one sentence" + ("" if by_sentence else ", and one of two,") + " gives the worker's audio of one request")
-    if by_sentence:
+    continues = any(o["name"] == "original_text" for o in info["options"])
+    if by_sentence or continues:
+        # A model that speaks a sentence at a time, and one that continues audio and speaks a long text a piece at a time,
+        # pass the first sentence's audio while the rest is made.
         long = {"input": "".join(PARAGRAPH), "voice": voice, "seed": 5}
         t0 = time.perf_counter()
         r = call("POST", "/v1/audio/speech", json.dumps(long | {"response_format": "pcm"}, ensure_ascii=False).encode(),
@@ -264,7 +269,7 @@ elif info["task"] == "synthesis":
             if len(logged) == 2:
                 break
             time.sleep(0.1)
-        assert len(logged) == 2, "the paragraph was not one request a sentence"
+        assert len(logged) == 2 or not by_sentence, "the paragraph was not one request a sentence"
         said = ""
         if recognizer:
             with tempfile.TemporaryDirectory() as work:
@@ -276,7 +281,7 @@ elif info["task"] == "synthesis":
             assert error <= MOST_CER, f"the paragraph's speech is heard at a CER of {error:.2%}: {text}"
             said = f", which {os.path.basename(recognizer)} hears at a CER of {error:.2%}"
         print(f"{len(PARAGRAPH)} sentences: a pcm stream's first bytes after {first_at:.2f} s of {whole_at:.2f} s, "
-              f"{len(streamed) / 2 / rate:.1f} s of audio, the wav's samples, one request a sentence{said}")
+              f"{len(streamed) / 2 / rate:.1f} s of audio, the wav's samples{', one request a sentence' if by_sentence else ''}{said}")
         # A client that goes away stops the sentence under way, and no more are made.
         before = len(server.lines)
         connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=600)
@@ -329,6 +334,28 @@ elif info["task"] == "synthesis":
     else:
         expect_error(post_json("/v1/audio/speech", told | {"instructions": "怒った口調で"}), 400, "unsupported_parameter", "instructions",
                      "instructions on a model that takes none")
+    # speech.cpp's original_audio, a WAV file as base64, is the audio the speech continues, whose text original_text gives:
+    # the same seed speaks the same continuation, other than the speech without it. A model that continues no audio
+    # refuses it.
+    before = wav_file(array.array("h", wav_data(post_json("/v1/audio/speech", {"input": TEXT, "voice": voice, "seed": 11})[2])), rate, pcm=True)
+    then = {"input": "明後日は雨の予報です。", "voice": voice, "seed": 4}
+    after = then | {"original_audio": base64.b64encode(before).decode(), "original_text": TEXT}
+    if continues:
+        continued = wav_data(post_json("/v1/audio/speech", after)[2])
+        assert wav_data(post_json("/v1/audio/speech", after)[2]) == continued, "the same continuation gave other audio"
+        assert wav_data(post_json("/v1/audio/speech", then)[2]) != continued, "original_audio changed nothing"
+        print(f"original_audio: {len(continued) / 2 / rate:.2f} s continuing {(len(before) - 44) / 2 / rate:.2f} s, repeated by its seed")
+        expect_error(post_json("/v1/audio/speech", after | {"original_text": None}), 400, "invalid_value", "original_text",
+                     "original_audio without original_text")
+        expect_error(post_json("/v1/audio/speech", then | {"original_text": TEXT}), 400, "invalid_value", "original_audio",
+                     "original_text without original_audio")
+        expect_error(post_json("/v1/audio/speech", after | {"original_audio": "not base64!"}), 400, "invalid_value", "original_audio",
+                     "original_audio that is not base64")
+        expect_error(post_json("/v1/audio/speech", after | {"original_audio": base64.b64encode(b"ID3 not a WAV file").decode()}), 400,
+                     "unsupported_value", "original_audio", "original_audio that is not WAV")
+    else:
+        expect_error(post_json("/v1/audio/speech", after | {"original_text": None}), 400, "unsupported_parameter", "original_audio",
+                     "original_audio on a model that continues no audio")
     expect_error(post_json("/v1/audio/speech", {"input": "あ。", "voice": voice, "bogus": "x"}), 400, "unknown_parameter", "bogus",
                  "an unknown member")
     expect_error(post_json("/v1/audio/speech", {"input": 5, "voice": voice}), 400, "invalid_type", "input", "input of another type")
@@ -391,8 +418,10 @@ else:
                   f"{len(set(s['speaker'] for s in segments))} labels joining into the expected text"
                   + (f", no times: {diarized['untimed']}" if "untimed" in diarized else ""))
             continue
-        # The request of the dump's own prompt, as a Nemotron 3.5 Transcribe dump of the contextual instruction holds it.
-        [(_, auto, want, _)] = [r for r in requests if r[0] == "auto"]
+        # The request of the dump's own prompt, as a Nemotron 3.5 Transcribe dump of the contextual instruction holds it,
+        # or, for a dump that holds no plain request, its own: that of its transcript mode, or of its stream with
+        # chunk_size_ms and right_context_ms as form fields.
+        [(primary, auto, want, _)] = [r for r in requests if r[0] == "auto"] or requests[:1]
         if want and not first and not auto:
             first = (wav, want, samples)
         status, headers, body = transcribe([("model", info["name"]), *auto.items()], [("file", name + ".wav", wav)])
@@ -405,7 +434,7 @@ else:
             # A form field holds text: a boolean member as JSON writes it, and keywords OpenAI's array, a field a line.
             fields = [(k, json.dumps(v) if isinstance(v, bool) else str(v)) for k, v in members.items() if k != "keywords"]
             fields += [("keywords[]", line) for line in members["keywords"].split("\n")] if "keywords" in members else []
-            if request != "auto":
+            if request != primary:
                 status, _, body = transcribe(fields, [("file", name + ".wav", wav)])
                 assert status == 200 and json.loads(body) == {"text": want_request}, (name, request, body)
             status, _, body = transcribe(fields + [("response_format", "verbose_json")], [("file", name + ".wav", wav)])
@@ -416,7 +445,7 @@ else:
             assert status == 200 and set(verbose) == want_members and verbose["task"] == "transcribe", (name, request, body)
             assert verbose["text"] == want_request and verbose.get("language") == (",".join(want_languages) or None), (name, request, body)
             assert abs(verbose["duration"] - len(samples) / rate) < 1e-9, verbose["duration"]
-            if request == "auto":
+            if request == primary:
                 plain_verbose = verbose
         verbose_form = [("response_format", "verbose_json"), ("timestamp_granularities[]", "segment"), *auto.items()]
         words_form = [("response_format", "verbose_json"), ("timestamp_granularities[]", "word"), *auto.items()]
@@ -467,9 +496,16 @@ else:
     expect_error(transcribe([], [("file", "x.wav", b"RIFF\x00\x00\x00\x00WAVEjunk")]), 400, "invalid_value", "file", "a WAV that cannot be read")
     expect_error(transcribe([], [("file", "x.wav", wav_file(samples[:16], 44101))]), 400, "invalid_value", "file",
                  "a rate the library cannot resample from")
-    # FastConformer takes no less than two of its mel frames; Qwen3-ASR pads short audio with zeros.
-    if info["architecture"] == "fastconformer":
+    # FastConformer recognizing whole audio takes no less than two of its mel frames. A model that streams every request
+    # (a default chunk_size_ms, Nemotron 3.5 ASR Streaming) pads the audio with zeros to a whole encoder frame, as NeMo's
+    # streaming buffer does, and Qwen3-ASR pads short audio as well: one sample is then recognized.
+    streams_always = any(o["name"] == "chunk_size_ms" and "default" in o for o in info["options"])
+    if info["architecture"] == "fastconformer" and not streams_always:
         expect_error(transcribe([], [("file", "x.wav", wav_file(samples[:1], rate))]), 400, "unsupported_value", "file", "audio too short")
+    elif info["architecture"] == "fastconformer":
+        status, _, body = transcribe([], [("file", "x.wav", wav_file(samples[:1], rate))])
+        assert status == 200, (status, body)
+        print(f"one sample to a model that streams every request: 200, {json.loads(body)['text']!r}, as NeMo's streaming buffer pads it")
     expect_error(transcribe([("language", "zz")], [("file", "x.wav", wav)]), 400, "unsupported_value", "language", "an unknown language")
     if "prompt" in takes:
         expect_error(transcribe([("prompt", " word" * 70000)], [("file", "x.wav", wav)]), 400, "unsupported_value", "prompt",
@@ -482,6 +518,12 @@ else:
     else:
         expect_error(transcribe([("decoding", "greedy")], [("file", "x.wav", wav)]), 400, "unsupported_parameter", "decoding",
                      "a decoding not taken")
+    if "transcript_mode" in takes:
+        expect_error(transcribe([("transcript_mode", "no-such-mode")], [("file", "x.wav", wav)]), 400, "unsupported_value", "transcript_mode",
+                     "a transcript mode the model does not have")
+    else:
+        expect_error(transcribe([("transcript_mode", "clean")], [("file", "x.wav", wav)]), 400, "unsupported_parameter", "transcript_mode",
+                     "a transcript mode not taken")
     if "keywords" in takes:
         expect_error(transcribe([("keywords[]", "Haas=ハース"), ("keywords_alpha", "high")], [("file", "x.wav", wav)]), 400, "invalid_type",
                      "keywords_alpha", "a keywords_alpha that is no number")

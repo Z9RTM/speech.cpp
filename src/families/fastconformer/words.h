@@ -7,6 +7,7 @@
 
 #include "boosting.h"
 #include "decoder.h"
+#include "detokenizer.h"
 #include "model-file.h"
 #include "sentencepiece.h"
 #include "vocabulary.h"
@@ -18,6 +19,9 @@ enum class DecodeOn;
 
 /** The entries of words given one a line, as Vocabulary.parse() takes each: the lines, but for those of whitespace alone. */
 std::vector<std::string> word_entries(const std::string & words);
+
+/** The text of a decoding's tokens as Haas-ASR reads it with words: the detokenizer's, stripped as str.strip() strips it. */
+std::string words_text(const Detokenizer & detokenizer, const std::vector<int32_t> & ids);
 
 /** What Haas-ASR's recognition with words found (haas_asr.boosting.transcribe()). */
 struct WordsText {
@@ -31,7 +35,7 @@ struct WordsText {
 
 /**
  * What a file of fastconformer.vocabulary.kind haas-asr holds for Haas-ASR's custom vocabulary: the tokenizer's
- * encoding, the tree's settings, the default alpha and has_speech()'s threshold and frame.
+ * encoding, the tree's settings, default_alpha()'s constants and has_speech()'s threshold and frame.
  */
 class WordsModel {
 public:
@@ -54,14 +58,16 @@ public:
 
     /**
      * Haas-ASR's text of `samples` with `vocabulary`'s words, from `projected`, their encoder's output, by the decoding
-     * `name` computed where `on` says: the plain decoding's text where the audio has no speech, and otherwise, decoded
+     * `name` in the transcript mode `mode` computed where `on` says: the plain decoding's text where the audio has no speech, and otherwise, decoded
      * again with the words boosted at `vocabulary`'s alpha, the boosted text where it differs, guarded where `guard` is
      * set, with the words in their written forms. `progress` hears the two decodings in turn, as halves.
      */
     WordsText recognize(Recognizer & recognizer, const Vocabulary & vocabulary, bool guard, const std::vector<float> & samples,
-                        const std::vector<float> & projected, const std::string & name, DecodeOn on, const DecodingProgress & progress) const;
+                        const std::vector<float> & projected, const std::string & name, DecodeOn on, const DecodingProgress & progress,
+                        int mode) const;
 
-    float alpha() const { return alpha_; }
+    /** The alpha of a vocabulary whose request gives none, by its number of words. */
+    const DefaultAlpha & default_alpha() const { return default_alpha_; }
     float speech_rms() const { return speech_rms_; }
     int speech_frame() const { return speech_frame_; }
 
@@ -73,8 +79,9 @@ private:
     std::vector<std::string> pieces_;
     std::map<std::string, int32_t> id_of_;
     double context_score_, depth_scaling_;
-    float unk_score_, alpha_, speech_rms_;
+    float unk_score_, speech_rms_;
     int speech_frame_;
+    DefaultAlpha default_alpha_;
 };
 
 }  // namespace fastconformer

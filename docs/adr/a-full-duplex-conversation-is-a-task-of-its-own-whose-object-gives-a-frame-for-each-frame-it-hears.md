@@ -8,7 +8,7 @@ runs the prompt (a character card and a voice reference) at `start()`, which giv
 ahead of the audio it hears, so that the frame's length is the only delay it adds. A conversation lasts up to an hour in
 the official code. More models of this kind are expected.
 
-The C API had five tasks. Synthesis and enhancement pass audio to a callback; recognition, detection and diarization
+Of the C API's other tasks, synthesis and enhancement pass audio to a callback; recognition, detection and diarization
 give results; detection, diarization and enhancement also take audio that arrives a piece at a time through objects
 that are started, pushed and ended. None gives output for input in step, and none has turns.
 
@@ -43,5 +43,6 @@ The alternatives were turned down:
 
 ## Consequences
 
-- The tools that serve the other tasks refuse a dialogue model until they hold conversations.
+- `speech talk`, the worker and `speech serve` hold conversations, the server over a WebSocket of its own
+  ([speech-serve-holds-one-conversation-at-a-time-over-its-own-websocket-at-v1-dialogue.md](speech-serve-holds-one-conversation-at-a-time-over-its-own-websocket-at-v1-dialogue.md)).
 - A model of another kind with frames of another length takes the same object; the model information says the length.

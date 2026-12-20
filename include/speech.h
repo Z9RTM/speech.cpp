@@ -62,7 +62,7 @@ extern "C" {
  * version and a minor version of m or more. Version 4.0 is first released with speech.cpp 0.10.0, and a declaration
  * added since says the version that added it.
  */
-#define SPEECH_API_VERSION_MINOR 2
+#define SPEECH_API_VERSION_MINOR 8
 
 /** The SPEECH_API_VERSION_MAJOR the library was built with, for a caller that loads it at run time. */
 SPEECH_API int speech_api_version_major(void);
@@ -84,7 +84,10 @@ typedef enum speech_status {
     SPEECH_CANCELLED = 1,
     /** The caller's mistake: a NULL pointer, an empty text, a value of the wrong type, a call out of order. */
     SPEECH_ERROR_INVALID_ARGUMENT = -1,
-    /** The model cannot do what was asked: an option it does not take, given a value other than the neutral one. */
+    /**
+     * The model cannot do what was asked: an option it does not take, given a value other than the neutral one, or two
+     * options it takes but not together.
+     */
     SPEECH_ERROR_UNSUPPORTED = -2,
     /**
      * The model takes the option, but not this value: outside its range, not one of its choices, or too long; or a
@@ -195,7 +198,8 @@ SPEECH_API speech_status speech_device_memory(size_t index, uint64_t * total, ui
 typedef enum speech_option {
     /**
      * "voice", a string: the name of one of the model's voices, compared with case. A synthesis model that takes it
-     * requires it.
+     * requires it. A recognition model with focus mode (Haas-ja-v1.5) takes the name of a voice added to it, whose
+     * speaker it follows, and without one follows no speaker.
      */
     SPEECH_OPT_VOICE = 0,
     /**
@@ -278,7 +282,7 @@ typedef enum speech_option {
     /**
      * "instructions", a string: how to speak the text, described in words ("怒った口調で", "Speak slowly and softly."), as
      * OpenAI's speech API names it, for a model trained to follow such a description, which may describe the voice too
-     * (Irodori-TTS's caption); "" (the neutral value) gives none. One too long for the model is refused when the request
+     * (Irodori-TTS v4's caption, where v5 takes voice_caption for the voice); "" (the neutral value) gives none. One too long for the model is refused when the request
      * runs, naming the option.
      */
     SPEECH_OPT_INSTRUCTIONS = 20,
@@ -406,14 +410,15 @@ typedef enum speech_option {
      */
     SPEECH_OPT_DRAFT = 45,
     /**
-     * "experts_on_cpu", a boolean: whether a synthesis or a recognition may compute on the CPU the experts of the
-     * layers that the GPU of a mixture-of-experts model does not hold (Drama 3, Nemotron 3.5 Transcribe). Such a model
-     * loaded on a GPU keeps there the experts of as many layers as its free memory holds beside the rest of the model
-     * and every request's caches, and the CPU's memory holds the others, which the CPU computes with the load's
-     * threads; the model's information then reports those threads (speech_model_info_threads()). True by default; false
-     * refuses a request to a model that holds some of its experts on the CPU with SPEECH_ERROR_OUT_OF_RANGE, a value
-     * such a model does not take, for a caller that wants the GPU's speed or nothing; the request then runs with true.
-     * A model on the CPU, or one whose GPU holds every expert, takes either.
+     * "experts_on_cpu", a boolean: whether a synthesis, a recognition or a conversation may compute on the CPU the
+     * experts of the layers that the GPU of a mixture-of-experts model does not hold (Drama 3, Nemotron 3.5 Transcribe,
+     * Haru-122B-A10B-Preview). Such a model loaded on a GPU keeps there the experts of as many layers as its free
+     * memory holds beside the rest of the model and every request's caches, and the CPU's memory holds the others,
+     * which the CPU computes with the load's threads; the model's information then reports those threads
+     * (speech_model_info_threads()). True by default; false refuses a request to a model that holds some of its experts
+     * on the CPU with SPEECH_ERROR_OUT_OF_RANGE, a value such a model does not take, for a caller that wants the GPU's
+     * speed or nothing; the request then runs with true. A model on the CPU, or one whose GPU holds every expert, takes
+     * either.
      */
     SPEECH_OPT_EXPERTS_ON_CPU = 46,
     /**
@@ -493,12 +498,17 @@ typedef enum speech_option {
      * whitespace alone are skipped, a value of such lines alone is refused when the request runs, and "" (the neutral
      * value) gives none. The decoding boosts the keywords' spellings,
      * and the text has each keyword found in it in its written form, which no decoding's tokens make, so timestamps
-     * with keywords is refused when the request runs. A model whose file offers it takes it (Haas-ja-v1.0).
+     * with keywords is refused when the request runs. A stream (chunk_size_ms, or a transcription of audio given a piece
+     * at a time) settles the keywords as Haas-ASR's stream does: the end of its text waits while the decodings without
+     * and with the keywords disagree or a keyword may be starting. A model whose file offers it takes it (Haas-ja-v1.0
+     * and Haas-ja-v1.5).
      */
     SPEECH_OPT_KEYWORDS = 60,
     /**
-     * "keywords_alpha", a number above 0: how strongly the decoding boosts the keywords, Haas-ASR's alpha. Setting it
-     * without keywords is refused when the request runs.
+     * "keywords_alpha", a number above 0: how strongly the decoding boosts the keywords, Haas-ASR's alpha. It has no
+     * default of its own: without it a request takes Haas-ASR's alpha for the number of keywords, which falls as they grow,
+     * from 2 for 20 keywords or fewer to 1.25 for 500 or more with Haas-ja-v1.0. Setting it without keywords is refused
+     * when the request runs.
      */
     SPEECH_OPT_KEYWORDS_ALPHA = 61,
     /**
@@ -555,7 +565,77 @@ typedef enum speech_option {
      */
     SPEECH_OPT_EOP_BIAS = 74,
     /** "speak_first", a boolean: whether the model opens the conversation rather than waiting to be spoken to. Added in 4.2. */
-    SPEECH_OPT_SPEAK_FIRST = 75
+    SPEECH_OPT_SPEAK_FIRST = 75,
+    /**
+     * "chunk_size_ms", an integer: the milliseconds of audio a streaming recognition model computes at a time, each of its
+     * frames seeing those after it within the chunk, one of the chunks its model card lists; a larger chunk is more
+     * accurate and waits longer for its words. A model trained both to recognize whole audio and to stream
+     * (Haas-ja-v1.5) has no default: it recognizes the whole audio at once, and a request that sets the option streams
+     * the audio instead, a chunk at a time with right_context_ms after it, and gives the text a live stream of the same
+     * audio ends with; a transcription of audio given a piece at a time (speech_transcription_start()) streams it in its
+     * checkpoint's 160 ms where the request sets none. Added in 4.4.
+     */
+    SPEECH_OPT_CHUNK_SIZE_MS = 76,
+    /**
+     * "transcript_mode", a string: the style of a recognition's text, one of the modes its model declares: "verbatim"
+     * keeps fillers and repetitions, "clean" (Cohere Transcribe) or "intended" (Haas-ja-v1.5) leaves them out. Added in
+     * 4.5.
+     */
+    SPEECH_OPT_TRANSCRIPT_MODE = 77,
+    /**
+     * "voice_caption", a string: the voice to speak in, described in words ("落ち着いた低い声の男性"), for a model trained
+     * to make a voice of such a description, in a request without a reference recording (the voice "none"); "" (the
+     * neutral value) gives none. One too long for the model is refused when the request runs, naming the option. Added
+     * in 4.6.
+     */
+    SPEECH_OPT_VOICE_CAPTION = 78,
+    /**
+     * "cfg_scale_voice_caption", a number of 0 or more: how strongly a guided sampler follows the voice caption, as
+     * cfg_scale_text. Added in 4.6.
+     */
+    SPEECH_OPT_CFG_SCALE_VOICE_CAPTION = 79,
+    /**
+     * "cfg_min_t_voice_caption", a number from 0 to 1: the earliest time of the guidance by the voice caption, which
+     * runs to cfg_max_t, as cfg_min_t says. Added in 4.6.
+     */
+    SPEECH_OPT_CFG_MIN_T_VOICE_CAPTION = 80,
+    /**
+     * "cfg_min_t_instructions", a number from 0 to 1: the earliest time of the guidance by the instructions, as
+     * cfg_min_t_voice_caption. Added in 4.6.
+     */
+    SPEECH_OPT_CFG_MIN_T_INSTRUCTIONS = 81,
+    /**
+     * "cfg_scale_tag", a number of 0 or more: how strongly a guided sampler follows the tags written in the text, such as
+     * "[laughs]" or "<whisper>...</whisper>", against a branch of the batch that reads the text without them; it takes
+     * the place of cfg_scale_text while its guidance runs. It applies to a text with tags, and a text without them
+     * leaves it unused. Added in 4.6.
+     */
+    SPEECH_OPT_CFG_SCALE_TAG = 82,
+    /**
+     * "cfg_min_t_tag", a number from 0 to 1: the earliest time of the guidance by the tags, as cfg_min_t_voice_caption.
+     * Added in 4.6.
+     */
+    SPEECH_OPT_CFG_MIN_T_TAG = 83,
+    /**
+     * "original_text", a string: the text of the audio a synthesis continues, which speech_request_set_audio() gives;
+     * the speech goes on from that audio in its voice and way of speaking, as one with it. A model that takes it takes
+     * both or neither. Added in 4.6.
+     */
+    SPEECH_OPT_ORIGINAL_TEXT = 84,
+    /**
+     * "codec_decoder", a string: the decoder that turns a synthesis model's latent into audio, "original" for the
+     * codec's own or the name of a smaller decoder distilled from it that the model file holds, which decodes faster at
+     * the same rate with a little less fidelity. Added in 4.7.
+     */
+    SPEECH_OPT_CODEC_DECODER = 85,
+    /**
+     * "right_context_ms", an integer: the milliseconds of audio after each chunk of a stream that chunk_size_ms asks for,
+     * which the stream waits for before it decodes the chunk and every frame of the chunk sees, a multiple of the
+     * model's frame within the range it was trained on; a stream's words come chunk_size_ms plus right_context_ms after
+     * they are spoken, and a longer right context is more accurate. Setting it without chunk_size_ms is refused when the
+     * request runs, but for a transcription of audio given a piece at a time, which always streams. Added in 4.8.
+     */
+    SPEECH_OPT_RIGHT_CONTEXT_MS = 86
 } speech_option;
 
 /** The type of an option's values, which names the setter that takes them. */
@@ -609,8 +689,11 @@ SPEECH_API speech_status speech_load_params_set_device(speech_load_params * para
  * The number of threads the CPU computes with, 1 or more: a preference about how the work runs, which applies to
  * whatever the model computes on the CPU: all of its graphs for a model on the CPU, and for a model on a GPU those it
  * computes on the CPU, such as a decoding with decode_on_cpu, or none. Without it the library takes the machine's
- * performance cores, or its physical cores where the system does not tell them apart. The model's information reports
- * the number in effect (speech_model_info_threads()).
+ * performance cores, or its physical cores where the system does not tell them apart; on Linux, only those the process
+ * may run on, and no more than the whole CPUs its control groups' quota allows, as in a container with a CPU limit. The
+ * model's information reports the number in effect (speech_model_info_threads()). A WebAssembly build without threads
+ * computes with 1 alone, and one with threads with at most the browser's logical processors, 4 by default; each refuses
+ * more as SPEECH_ERROR_INVALID_ARGUMENT.
  */
 SPEECH_API speech_status speech_load_params_set_threads(speech_load_params * params, int threads);
 
@@ -780,7 +863,8 @@ SPEECH_API int speech_model_info_voice_files(const speech_model_info * info);
 
 /**
  * The hash a voice file must carry to work with the model, the SHA-256 of its codec's official weights in lowercase
- * hexadecimal, or NULL for a model that takes no voice files.
+ * hexadecimal, or for a recognition model with focus mode that of its speaker network, or NULL for a model that takes no
+ * voice files.
  */
 SPEECH_API const char * speech_model_info_voice_codec(const speech_model_info * info);
 
@@ -840,8 +924,9 @@ SPEECH_API int speech_model_info_option_steers(const speech_model_info * info, s
 
 /**
  * Whether `option` has a default that the model uses when a request does not set it (1). An option without one is
- * required (voice), drawn by the library when it is not set (seed), or without effect until it is set (seconds,
- * max_seconds).
+ * required (voice), drawn by the library when it is not set (seed), without effect until it is set (seconds,
+ * max_seconds, Haas-ja-v1.5's chunk_size_ms), or given by the rest of the request where it is not set (spkcache_len by
+ * streaming_mode, keywords_alpha by keywords).
  */
 SPEECH_API int speech_model_info_option_has_default(const speech_model_info * info, speech_option option);
 
@@ -972,7 +1057,9 @@ SPEECH_API speech_status speech_model_get_info(const speech_model * model, speec
  * Voices made from reference recordings, for a model whose information says it takes voice files. A voice file holds
  * the codec's latent of one or more reference recordings joined, each recording's length and rate, the loudness they
  * were brought to, the kind of device that encoded them and the hash of the codec they were encoded with, and it works
- * with every model whose codec has that hash; or a speaker-inversion embedding and the model it was made for. Every
+ * with every model whose codec has that hash; or a speaker-inversion embedding and the model it was made for. For a
+ * recognition model with focus mode (Haas-ja-v1.5), it holds instead the voiceprint of one or more recordings of one
+ * speaker, each recording's length and the hash of the speaker network that made it, which the model follows. Every
  * voice file this release makes, of one reference at the model's loudness too, is of the voice file's layout 2, added
  * in 3.1, which releases before 0.8.0 refuse; a voice file of layout 1, which releases from 0.7.0 made, is read as
  * before.
@@ -980,21 +1067,25 @@ SPEECH_API speech_status speech_model_get_info(const speech_model * model, speec
 
 /**
  * Adds a voice named `name` to the model, from a voice file or from a reference recording in a WAVE file, which is
- * mixed to mono, resampled to the model's rate and encoded with the model's codec on the model's device. The name is
+ * mixed to mono, resampled to the model's rate and encoded with the model's codec on the model's device, or turned into
+ * a voiceprint by the speaker network of a recognition model with focus mode, which refuses a recording outside the
+ * enrollment lengths it takes (0.5 to 60 s for Haas-ja-v1.5) as SPEECH_ERROR_OUT_OF_RANGE naming "path". The name is
  * compared with case and must not name a voice the model has. A request that is running finishes first; any thread
  * may call it. A model that takes no voice files is SPEECH_ERROR_UNSUPPORTED, and a voice file made with another
- * codec is SPEECH_ERROR_INVALID_ARGUMENT. A model whose speech_model_info_voice_recordings() is 0 (Drama 3, which needs
- * a recording's words) takes a voice file alone, and a recording is SPEECH_ERROR_INVALID_ARGUMENT naming "path"; its
- * information describes the voice by its speakers.
+ * codec or speaker network is SPEECH_ERROR_INVALID_ARGUMENT. A model whose speech_model_info_voice_recordings() is 0
+ * (Drama 3, which needs a recording's words) takes a voice file alone, and a recording is SPEECH_ERROR_INVALID_ARGUMENT
+ * naming "path"; its information describes the voice by its speakers.
  */
 SPEECH_API speech_status speech_voice_add(speech_model * model, const char * name, const char * path);
 
 /**
  * Makes a voice file at `voice_path` from the reference recording in the WAVE file at `reference_path`, for the model
- * file at `model_path`, reading only the codec's encoder from the model file and running it on the device that the
- * parameters name. The recording is mixed to mono, resampled to the model's rate, and may be at most as long as the
- * model's file allows. On the CPU the latent is the official encoder's to 99 dB SNR; a GPU computes it in less
- * precision, and the voice file records which kind of device made it.
+ * file at `model_path`, reading only the codec's encoder from the model file, or the speaker network of a recognition
+ * model with focus mode, and running it on the device that the parameters name. The recording is mixed to mono,
+ * resampled to the model's rate, and may be at most as long as the model's file allows. On the CPU the latent is the
+ * official encoder's to 99 dB SNR; a GPU computes it in less precision, and the voice file records which kind of device
+ * made it. A voiceprint, whose file records no device, is the official one to a cosine of 1 - 1e-8 on the CPU and
+ * 1 - 1e-5 on a GPU.
  */
 SPEECH_API speech_status speech_voice_make(const char * model_path, const char * reference_path,
                                            const char * voice_path, const speech_load_params * params);
@@ -1022,7 +1113,9 @@ SPEECH_API speech_status speech_voice_params_add_reference(speech_voice_params *
 
 /**
  * Brings each reference to `lufs`, a finite loudness in LUFS, before it is encoded, instead of the model's
- * (irodori-tts.reference.lufs, -16 LUFS), which speech_voice_make() and speech_voice_add() take.
+ * (irodori-tts.reference.lufs, -16 LUFS), which speech_voice_make() and speech_voice_add() take. A model that takes its
+ * recordings as they are (Haru, and Haas-ja-v1.5, whose voiceprint is the mean of its recordings' brought to unit
+ * length) refuses a loudness, naming "loudness".
  */
 SPEECH_API speech_status speech_voice_params_set_loudness(speech_voice_params * params, double lufs);
 
@@ -1082,6 +1175,9 @@ SPEECH_API speech_status speech_voice_make_from(const char * model_path, const s
  */
 typedef struct speech_request speech_request;
 
+/** What a request or a transcription did, owned by it. */
+typedef struct speech_result speech_result;
+
 /** A request for `model`, with no input and no option set, freed with speech_request_free() before the model. */
 SPEECH_API speech_status speech_request_new(speech_model * model, speech_request ** request);
 
@@ -1093,10 +1189,11 @@ SPEECH_API speech_status speech_request_set_text(speech_request * request, const
 
 /**
  * The audio a recognition request recognizes, a detection request finds speech in, a diarization request diarizes or an
- * enhancement request enhances: `n_samples` mono samples, nominally within [-1, 1], at `sample_rate` Hz, copied. Audio
- * at a rate other than the model's is resampled to it when the request runs; an enhancement model, whose sample rate is
- * 0, enhances it at its own rate or the request's bwe. At least one sample is needed. A synthesis model is
- * SPEECH_ERROR_UNSUPPORTED.
+ * enhancement request enhances, or that a synthesis request continues: `n_samples` mono samples, nominally within
+ * [-1, 1], at `sample_rate` Hz, copied. Audio at a rate other than the model's is resampled to it when the request
+ * runs; an enhancement model, whose sample rate is 0, enhances it at its own rate or the request's bwe. At least one
+ * sample is needed. A synthesis request continues it with the option original_text, its text, and a synthesis model
+ * that does not take original_text is SPEECH_ERROR_UNSUPPORTED. Changed in 4.6 for synthesis.
  */
 SPEECH_API speech_status speech_request_set_audio(speech_request * request, const float * samples, size_t n_samples,
                                                   int sample_rate);
@@ -1200,6 +1297,72 @@ SPEECH_API speech_status speech_diarize(speech_request * request);
 SPEECH_API speech_status speech_enhance(speech_request * request, speech_audio_callback on_audio, void * user_data);
 
 /*
+ * Recognitions of audio that arrives a piece at a time, as from a microphone, for a recognition model that streams, one
+ * that takes chunk_size_ms (speech_model_info_takes()): Nemotron 3.5 ASR Streaming and Haas-ja-v1.5. The model computes
+ * each chunk of audio once it and the audio the chunk waits for have arrived, and its decoding writes tokens that
+ * nothing after them changes, so that the text settled so far only grows. Once the audio has ended, the result is the
+ * one speech_transcribe() gives for all of it with the same options and with chunk_size_ms set to the chunk the
+ * transcription streamed with, byte for byte, however it was cut into pieces. A transcription is used by one thread at
+ * a time. Added in 4.8.
+ */
+typedef struct speech_transcription speech_transcription;
+
+/**
+ * Starts a recognition of audio at `sample_rate` Hz, which speech_transcription_push() gives, with the options of
+ * `request`, checked as speech_transcribe() checks them and copied; the request is left as it was. It streams in the
+ * request's chunk_size_ms or else in the model's: Nemotron 3.5 ASR Streaming's default, and for Haas-ja-v1.5, whose
+ * request has no default chunk, the chunk of its checkpoint's streaming window, 160 ms, with right_context_ms.
+ * Haas-ja-v1.5 takes keywords, whose settled text waits while a keyword may be starting. A request that has audio is
+ * SPEECH_ERROR_INVALID_ARGUMENT naming "audio", as its audio would go unused, and so is a rate that
+ * speech_request_set_audio() refuses. A recognition model that does not take chunk_size_ms, and a model of another
+ * task, are SPEECH_ERROR_UNSUPPORTED. On success `*transcription` is a transcription that speech_transcription_free()
+ * frees before the model. Added in 4.8.
+ */
+SPEECH_API speech_status speech_transcription_start(const speech_request * request, int sample_rate, speech_transcription ** transcription);
+
+/** Frees a transcription. NULL is ignored. Added in 4.8. */
+SPEECH_API void speech_transcription_free(speech_transcription * transcription);
+
+/**
+ * Gives the transcription the next `n_samples` mono samples, nominally within [-1, 1], at its rate, copied; none at all
+ * is allowed, and `samples` may then be NULL. The samples are resampled to the model's rate, which holds back a few
+ * milliseconds as a detection's push does. The model computes each chunk once its audio has arrived, Haas-ja-v1.5's
+ * once its right_context_ms as well and one sample more, and decodes it, on the model's device while the model does
+ * nothing else, so that the pushes of transcriptions on one model and the model's requests wait for each other; the
+ * settled text (speech_transcription_text()) then holds the tokens decoded. A transcription that has ended, or whose
+ * push or end failed, takes no more audio: SPEECH_ERROR_INVALID_ARGUMENT. Added in 4.8.
+ */
+SPEECH_API speech_status speech_transcription_push(speech_transcription * transcription, const float * samples, size_t n_samples);
+
+/**
+ * Ends the audio: the samples held back are resampled, the model computes the chunks left, and the result
+ * (speech_transcription_result()) holds the recognition of all of the audio pushed. Audio too short for the model's
+ * frontend, none at all among it, is refused with SPEECH_ERROR_OUT_OF_RANGE naming "audio", as speech_transcribe()
+ * refuses it. A transcription that has ended, or whose push failed, is SPEECH_ERROR_INVALID_ARGUMENT. Added in 4.8.
+ */
+SPEECH_API speech_status speech_transcription_end(speech_transcription * transcription);
+
+/**
+ * The text settled so far, UTF-8: that of the tokens decoded, less an end that a later token may still change, as a
+ * byte of a character not yet whole or a space that a punctuation mark after it removes. With keywords, it is the text
+ * Haas-ASR's stream settles: the decodings without and with the keywords chosen between as a recognition of the whole
+ * audio chooses, up to where they last agree, before any keyword that may be starting. Each text is a prefix, byte for
+ * byte, of every later one and of the result's text, which it is once the audio has ended. It trails the audio pushed
+ * by the chunk under way and, for Haas-ja-v1.5, its right_context_ms. The string is owned by the transcription and lives
+ * until the next speech_transcription_push(), speech_transcription_end() or speech_transcription_free() of it. NULL for
+ * a NULL transcription. Added in 4.8.
+ */
+SPEECH_API const char * speech_transcription_text(const speech_transcription * transcription);
+
+/**
+ * The result of a transcription that has ended, as speech_request_result() gives a recognition's: its text, its tokens
+ * and segments with their times where the request set timestamps, and its languages, those of speech_transcribe() for the
+ * same audio and options. NULL before speech_transcription_end() has succeeded. It lives until
+ * speech_transcription_free(). Added in 4.8.
+ */
+SPEECH_API const speech_result * speech_transcription_result(const speech_transcription * transcription);
+
+/*
  * Detections of audio that arrives a piece at a time, as from a microphone, for a detection model: the regions where
  * someone speaks, each given as soon as the audio heard makes it certain. Once the audio has ended, the regions are those
  * speech_detect() gives for all of it, sample for sample, however it was cut into pieces. A detection is used by one
@@ -1264,6 +1427,17 @@ SPEECH_API speech_status speech_detection_region(const speech_detection * detect
  * soon. 0 when neither, and after speech_detection_end().
  */
 SPEECH_API int speech_detection_speaking(const speech_detection * detection, double * start, int * kept);
+
+/**
+ * Whether the speech of the region speech_detection_speaking() reports has stopped (1), with in `*end`, unless NULL, the
+ * end in seconds it is given with if no speech starts again: for the region under way, once its probability has fallen
+ * below the threshold less 0.15 (0.01 at least) and not risen above the threshold since, where it is longer than
+ * min_speech_duration_ms; for a region whose end waits on what follows, while no region has begun after it. The region
+ * takes another end where a region starts within twice speech_pad_ms of it, max_speech_duration_s cuts it elsewhere or
+ * the audio ends first. A caller can start on the region's audio while the silence that ends it goes on. 0 while someone
+ * speaks or no region has begun, and after speech_detection_end(). Added in 4.3.
+ */
+SPEECH_API int speech_detection_ending(const speech_detection * detection, double * end);
 
 /*
  * Diarizations of audio that arrives a piece at a time, as from a microphone or a meeting's call, for a diarization model:
@@ -1443,8 +1617,6 @@ typedef enum speech_stop {
  */
 SPEECH_API const char * speech_stop_name(speech_stop stop);
 
-/** What a request did, owned by the request. */
-typedef struct speech_result speech_result;
 
 /**
  * The result of a request that returned SPEECH_OK or SPEECH_CANCELLED, or NULL before the request has run and after
@@ -1523,7 +1695,8 @@ SPEECH_API const char * speech_result_untimed(const speech_result * result);
  * The number of languages a recognition heard: those the model wrote before its text, or the language a request forced
  * on a model that the language steers, which the model's prompt writes for it. 0 for a model of another task, a
  * cancelled request, a model that writes no language (FastConformer, whose parakeet model of many languages tells them
- * apart without writing any), audio in which the model heard no speech (Qwen3-ASR's language None, or nothing written
+ * apart without writing any, but for Nemotron 3.5 ASR Streaming, which writes language tags among its text and gives
+ * the language of its last one), audio in which the model heard no speech (Qwen3-ASR's language None, or nothing written
  * after a forced language), and a name the model wrote that is none of its languages, which a warning in the log
  * reports. A recognition of audio that the model takes in parts (Qwen3-ASR past 1200 s) has the languages of its parts
  * in the order of the audio, one for each run of parts of the same language, as qwen-asr's merge_languages() merges

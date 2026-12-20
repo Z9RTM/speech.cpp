@@ -9,7 +9,9 @@ worker's audio of the same lines and seed, into a file, into a regular file thro
 content and through a pipe into cat, where the header cannot be written again in place and keeps its sizes at
 0xFFFFFFFF; that nothing but the WAVE reaches stdout and a failed run leaves no file; for Qwen3-TTS a stop at
 --max-seconds reported on stderr, and boolean and sampling flags against the worker's members; --instructions against
-the worker's member where the model takes it and its refusal where it does not; with --reference a voice file made by
+the worker's member where the model takes it and its refusal where it does not; --original-audio with --original-text
+against the worker's chunks before a synthesize where the model continues audio, and its refusal where it does not;
+with --reference a voice file made by
 `speech voice` that `speech tts` speaks with, and for a model that needs a recording's words (Drama 3), with
 --transcript, one of the recording and its transcript, one of it put together as two speakers that `speech tts` speaks
 a scene with, and the refusals of a recording without its transcript, of transcripts that are not one a recording and
@@ -27,13 +29,16 @@ language and a prompt, with a decoding other than the default or with a vocabula
 languages; for a Nemotron 3.5 Transcribe dump
 of the model card's prompt for speaker tags, `speech asr --speakers` as a line per segment with its speaker and as JSON
 against the worker's end with speakers, and its refusal with --vad; and with --vad a detection model,
-`speech asr --vad` on the dumps' audio joined with silences between them against the worker's ends of the regions that
-`speech vad --split` writes, each of which holds the samples of its region, joined as transcription by regions joins
-them (as JSON, with times where the model takes timestamps), an empty text for a file of silence, and the refusals of a
-model of another task for --vad and of a detection option the model does not take. For a detection model: `speech vad`
-on 32-bit float WAVE files of the dumps of reference/silero-vad/dump.py against the regions in each dump's
-regions.json, the official's, with the flags of each set of options, as text and as JSON; with --split a WAVE file of
-each region holding its samples as 16-bit PCM, named so that they sort in order, and the refusals of two files of one
+`speech asr --vad` on the dumps' audio joined with silences between them against the worker's ends of the regions of the
+speech that `speech vad` finds, padded as transcription by regions pads them (region_cut.py), joined as transcription by
+regions joins them (as JSON, with times where the model takes timestamps), and again with a longest region of 2 s, which
+cuts the speech; `speech asr --vad -` fed in real time, with deltas before the first commit, each utterance's deltas
+joined into its text or stopping where it does not go on from them, a beginning of it for a request that streams
+(Nemotron 3.5 ASR Streaming, or Haas-ja-v1.5 given --chunk-size-ms) unless the longest region cut its region, and the
+texts those of the same audio as a file; an empty text for a file of silence, and the refusals of a model of another
+task for --vad and of a detection option the model does not take. For a detection model: `speech vad` on 32-bit float
+WAVE files of the dumps of reference/silero-vad/dump.py against the regions in each dump's regions.json, the official's,
+with the flags of each set of options, as text and as JSON; with --split a WAVE file of each region holding its samples as 16-bit PCM, named so that they sort in order, and the refusals of two files of one
 name and of a file named as another's region in the folder, left as it was; and `speech asr` of the detection model with
 --vad, refused on a file without speech. For a diarization model, given the input folders of reference/sortformer/dump.py
 and run on the CPU (-- --device cpu) where the official's segments are compared exactly: `speech diarize` on 32-bit float
@@ -52,7 +57,7 @@ or one folder for two files of one name, of an input as -o, of - with a file and
 rate the model does not take, which leaves no file, a chunk shorter than its STFT and an odd byte on stdin; with --asr,
 `speech asr --enhance`, and the refusal of --enhance with a model of another task; and with --vad too, `speech asr --vad
 --enhance -`, whose utterances begin where those of `speech asr --vad -` begin and whose texts are those of `speech asr
---enhance` of each region `speech vad --split` writes. For a dialogue model, given a dump of reference/haru/dump.py:
+--enhance` of each region of the speech `speech vad` finds, padded as transcription by regions pads it. For a dialogue model, given a dump of reference/haru/dump.py:
 `speech talk` hearing its user audio as a 16-bit WAVE file, speaking first, against the worker's frames of the same
 samples, seed and speak_first, into a file with its sizes set and to stdout, its text on stdout and with -o - on stderr; the refusals (exit 2) of
 no -o, of no AUDIO, of --live with AUDIO, of --live with -o, of --no-warmup without --live and of -o the file heard,
@@ -77,6 +82,7 @@ import sys
 import threading
 import time
 
+import region_cut
 from worker_client import (MOST_CER, PARAGRAPH, Worker, cer, dump_requests, heard, joined_transcript, main_speaker, pcm16, read_npy, realtime_speakers, short,
                            speakers_json, speaks_by_sentence)
 
@@ -159,7 +165,7 @@ source = info["source"]
 assert meta["meta"]["general.source.repo_url"] == source["repository"], source
 assert meta["meta"]["general.source.url"] == f"{source['repository']}/tree/{source['revision']}", source
 # general.file_type of each weight type speech.cpp writes, as gguf-py's LlamaFileType numbers it.
-assert {0: "F32", 1: "F16", 7: "Q8_0", 18: "Q6_K", 16: "Q5_K", 14: "Q4_K", 25: "IQ4_NL"}[meta["meta"]["general.file_type"]] == info["weight_type"], info["weight_type"]
+assert {0: "F32", 1: "F16", 7: "Q8_0", 18: "Q6_K", 16: "Q5_K", 14: "Q4_K", 25: "IQ4_NL", 28: "IQ2_S", 39: "NVFP4"}[meta["meta"]["general.file_type"]] == info["weight_type"], info["weight_type"]
 text = run("info", model, "--meta").stdout.decode()
 assert text.splitlines()[0] == info["name"] and f"general.architecture = \"{info['architecture']}\"" in text, text[:300]
 shown = [info[m] for m in identity if m in info] + [source["repository"], source["revision"], info["weight_type"]]
@@ -273,6 +279,33 @@ if info["task"] == "synthesis":
         r = run("tts", model, "-o", path, "--voice", voice, "--instructions", "怒った口調で", *options, lines[0], code=1)
         failure(r, "unsupported", "instructions")
         print("--instructions on a model that takes none: exit 1, speech: unsupported (instructions): ...")
+    # --original-audio is the worker's chunks before a synthesize, with --original-text its text, on a model that
+    # continues audio, and a model that continues none refuses it.
+    original = os.path.join(work, "speech-cli-smoke-original.wav")
+    first = pcm[: len(pcm) // 2]
+    with open(original, "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", 36 + len(first)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+                + b"data" + struct.pack("<I", len(first)) + first)
+    if any(o["name"] == "original_text" for o in info["options"]):
+        w = Worker(speech, model, options)
+        w.send({"type": "chunk", "id": "o", "seq": 0, "pcm": base64.b64encode(first).decode()})
+        w.request({"type": "synthesize", "id": "o", "text": lines[1], "voice": voice, "seed": seed, "original_text": lines[0],
+                   "sample_rate": rate})
+        continued = b"".join(base64.b64decode(m["pcm"]) for m in w.until("o") if m["type"] == "chunk")
+        w.close()
+        run("tts", model, "-o", path, "--voice", voice, "--seed", str(seed), "--original-audio", original, "--original-text", lines[0],
+            *options, lines[1])
+        with open(path, "rb") as f:
+            expect("--original-audio --original-text", f.read()[44:], continued)
+        os.remove(path)
+        failure(run("tts", model, "-o", path, "--voice", voice, "--original-audio", original, *options, lines[1], code=1), "invalid_argument",
+                "original_text")
+        print("--original-audio without --original-text: exit 1, speech: invalid_argument (original_text): ...")
+    else:
+        r = run("tts", model, "-o", path, "--voice", voice, "--original-audio", original, "--original-text", lines[0], *options, lines[1], code=1)
+        failure(r, "unsupported", "audio")
+        print("--original-audio on a model that continues no audio: exit 1, speech: unsupported (audio): ...")
+    os.remove(original)
     if info["architecture"] == "qwen3-tts":
         r = run("tts", model, "-o", path, "--voice", voice, "--max-seconds", "0.5", *options, lines[0])
         assert "stopped there" in r.stderr.decode(), r.stderr
@@ -645,10 +678,9 @@ elif info["task"] == "enhancement":
         assert enhanced_text.endswith("\n"), enhanced_text
         print(f"asr --enhance: {enhanced_text.strip()!r}; --enhance of a recognition model: exit 2")
         if vad:
-            # The detection hears the audio as it arrives, so the stream's utterances are the regions `speech vad --split`
-            # writes, and each utterance is recognized as `speech asr --enhance` recognizes its region alone.
-            split = os.path.join(work, "regions")
-            shutil.rmtree(split, ignore_errors=True)
+            # The detection hears the audio as it arrives, so the stream's utterances are the regions of the speech `speech
+            # vad` finds in it, and each utterance is recognized as `speech asr --enhance` recognizes its region alone.
+            region_file = os.path.join(work, "region.wav")
             detection = ["--threshold", "0.5", "--speech-pad-ms", "300", "--min-silence-duration-ms", "500", "--max-speech-duration-s", "10"]
             for path, pcm, at in zip(files, pcms, rates):
                 plain = run("asr", recognizer, "--vad", vad, "--format", "json", *detection, *options, "--rate", str(at), "-", input=pcm).stdout.decode()
@@ -657,15 +689,20 @@ elif info["task"] == "enhancement":
                 starts = [e["audio_start_ms"] for e in events if e["type"] == "input_audio_buffer.speech_started"]
                 assert starts == [json.loads(line)["audio_start_ms"] for line in plain.splitlines()
                                   if json.loads(line)["type"] == "input_audio_buffer.speech_started"], "the detection heard enhanced audio"
-                # speech asr runs its detection on the CPU, and speech vad there gives the same regions.
-                run("vad", vad, "--split", split, "--device", "cpu", *detection, path)
-                regions = sorted(os.listdir(split))
+                # speech asr runs its detection on the CPU, and speech vad there finds the same speech.
+                found = json.loads(run("vad", vad, "--format", "json", "--device", "cpu", *region_cut.detection_flags(0.5, 300, 500, 10),
+                                       path).stdout)["regions"]
+                regions = region_cut.padded([(r["start"], r["end"]) for r in found], 300, 500, len(pcm) / 2 / at)
                 texts = [e["transcript"] for e in events if e["type"] == "conversation.item.input_audio_transcription.completed"]
                 assert len(texts) == len(regions), (texts, regions)
-                for region, text in zip(regions, texts):
-                    alone = run("asr", recognizer, "--enhance", model, *options, os.path.join(split, region)).stdout.decode().strip()
-                    assert text == alone, (region, text, alone)
-                shutil.rmtree(split)
+                for (start, end), text in zip(regions, texts):
+                    part = pcm[2 * round(start * at):2 * round(end * at)]
+                    with open(region_file, "wb") as f:
+                        f.write(b"RIFF" + struct.pack("<I", 36 + len(part)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, at, at * 2, 2, 16)
+                                + b"data" + struct.pack("<I", len(part)) + part)
+                    alone = run("asr", recognizer, "--enhance", model, *options, region_file).stdout.decode().strip()
+                    assert text == alone, (start, end, text, alone)
+                os.remove(region_file)
             print("asr --vad --enhance -: the regions of the audio unenhanced, each utterance the text of speech asr --enhance of its region")
     for path in files:
         os.remove(path)
@@ -798,56 +835,102 @@ elif info["task"] == "recognition":
             with open(path, "wb") as f:
                 f.write(b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
                         + b"data" + struct.pack("<I", len(pcm)) + pcm)
-        detection = ["--threshold", "0.5", "--speech-pad-ms", "300", "--min-silence-duration-ms", "500", "--max-speech-duration-s", "8"]
-        split = os.path.join(work, "speech-cli-smoke-split")
-        shutil.rmtree(split, ignore_errors=True)
-        # speech asr runs its detection on the CPU, and speech vad there gives the same regions.
-        regions = json.loads(run("vad", vad, "--format", "json", "--split", split, "--device", "cpu", *detection, long).stdout)["regions"]
-        names = sorted(os.listdir(split))
-        assert len(names) == len(regions) > len(pcms), (names, regions)
-        w = Worker(speech, model, options)
-        parts = []
-        for k, (name, region) in enumerate(zip(names, regions)):
-            with open(os.path.join(split, name), "rb") as f:
-                pcm = f.read()[44:]
-            first = round(region["start"] * rate)
-            assert pcm == joined[2 * first:2 * round(region["end"] * rate)], name
-            parts.append((first / rate, worker_end(f"region-{k}", pcm, **timed)))
-        w.close()
-        shutil.rmtree(split)
-        want = {"file": long, **joined_transcript(parts, bool(timed))}
-        got = json.loads(run("asr", model, "--vad", vad, "--format", "json", *detection, *(["--timestamps"] if timed else []), *options, long).stdout)
-        assert got == want, (got, want)
-        got = json.loads(run("asr", model, "--vad", vad, "--format", "json", *(["--timestamps"] if timed else []), *options, silence).stdout)
-        assert got == {"file": silence, "text": "", "stop": "complete", **({"segments": [], "tokens": []} if timed else {})}, got
-        print(f"asr --vad: {len(regions)} regions of {len(joined) / 2 / rate:.1f} s, the worker's ends of vad --split's files joined"
-              f"{' with their times' if timed else ''}; a file of silence gives an empty text")
-        # The same samples as PCM on stdin: OpenAI's events of each region in order, its start and end in milliseconds, and
-        # its completed with the worker's text, stop and languages of the region's samples. Read all at once, a region
-        # may get no delta, and any it gets come before its completed.
-        streamed = run("asr", model, "--vad", vad, "--format", "json", "--rate", str(rate), *detection, *options, "-", input=joined)
-        events = [json.loads(line) for line in streamed.stdout.decode().splitlines()]
-        items = list(dict.fromkeys(e["item_id"] for e in events))
-        assert len(items) == len(regions), (len(items), regions)
-
         def milliseconds(seconds):
             """Milliseconds rounded half away from zero, as C's llround() rounds them."""
             whole = math.floor(seconds * 1000)
             return whole + (1 if seconds * 1000 - whole >= 0.5 else 0)
 
-        for item, region, (_, end) in zip(items, regions, parts):
-            mine = [e for e in events if e["item_id"] == item]
-            kinds = [e["type"].rsplit(".", 1)[1] for e in mine if not e["type"].endswith(".delta")]
-            assert kinds == ["speech_started", "speech_stopped", "committed", "completed"], kinds
-            first, last = round(region["start"] * rate), round(region["end"] * rate)
-            assert mine[0]["audio_start_ms"] == milliseconds(first / rate) and mine[1]["audio_end_ms"] == milliseconds(last / rate), (mine[:2], region)
-            assert all(e["delta"] for e in mine if e["type"].endswith(".delta")), mine
-            done = mine[-1]
-            assert done["transcript"] == end["text"] and done["stop"] == end["stop"], (done, end)
-            assert [x["code"] for x in done.get("languages", [])] == end.get("languages", []), (done, end)
-            assert done["usage"]["seconds"] == (last - first) / rate, (done, region)
-        print(f"asr --vad -: {len(items)} utterances, each speech_started and speech_stopped at its region's bounds, committed, and "
-              f"completed with the worker's text of the region")
+        # With a longest region of 8 s, and of 2 s, which cuts the speech at its pauses or within it, so that a region
+        # waits for the speech after it or for the silence before its padding is known.
+        counted = []
+        for longest_region in (8, 2):
+            detection = ["--threshold", "0.5", "--speech-pad-ms", "300", "--min-silence-duration-ms", "500", "--max-speech-duration-s", str(longest_region)]
+            # speech asr runs its detection on the CPU, and speech vad there finds the same speech.
+            found = json.loads(run("vad", vad, "--format", "json", "--device", "cpu", *region_cut.detection_flags(0.5, 300, 500, longest_region),
+                                   long).stdout)["regions"]
+            regions = region_cut.padded([(r["start"], r["end"]) for r in found], 300, 500, len(joined) / 2 / rate)
+            assert len(regions) > (counted[-1] if counted else len(pcms)), (longest_region, regions)
+            counted.append(len(regions))
+            w = Worker(speech, model, options)
+            parts = []
+            for k, (start, end) in enumerate(regions):
+                first = round(start * rate)
+                parts.append((first / rate, worker_end(f"region-{k}", joined[2 * first:2 * round(end * rate)], **timed)))
+            w.close()
+            want = {"file": long, **joined_transcript(parts, bool(timed))}
+            got = json.loads(run("asr", model, "--vad", vad, "--format", "json", *detection, *(["--timestamps"] if timed else []), *options, long).stdout)
+            assert got == want, (longest_region, got, want)
+            # The same samples as PCM on stdin: OpenAI's events of each region in order, its start and end in milliseconds,
+            # and its completed with the worker's text, stop and languages of the region's samples. Read all at once, a
+            # region may get no delta, and any it gets come before its completed.
+            streamed = run("asr", model, "--vad", vad, "--format", "json", "--rate", str(rate), *detection, *options, "-", input=joined)
+            events = [json.loads(line) for line in streamed.stdout.decode().splitlines()]
+            items = list(dict.fromkeys(e["item_id"] for e in events))
+            assert len(items) == len(regions), (longest_region, len(items), regions)
+            for item, (start, end_s), (_, end) in zip(items, regions, parts):
+                mine = [e for e in events if e["item_id"] == item]
+                kinds = [e["type"].rsplit(".", 1)[1] for e in mine if not e["type"].endswith(".delta")]
+                assert kinds == ["speech_started", "speech_stopped", "committed", "completed"], kinds
+                first, last = round(start * rate), round(end_s * rate)
+                assert mine[0]["audio_start_ms"] == milliseconds(first / rate) and mine[1]["audio_end_ms"] == milliseconds(last / rate), (mine[:2], start, end_s)
+                assert all(e["delta"] for e in mine if e["type"].endswith(".delta")), mine
+                done = mine[-1]
+                assert done["transcript"] == end["text"] and done["stop"] == end["stop"], (done, end)
+                assert [x["code"] for x in done.get("languages", [])] == end.get("languages", []), (done, end)
+                assert done["usage"]["seconds"] == (last - first) / rate, (done, start, end_s)
+        # A region the longest region of 2 s cut within its speech, followed by speech too short to keep and a second of
+        # silence: the stream waits until that speech is dropped and pads the region as the file does, where the region
+        # after it is none. The speech after the cut is the longest, of at most 200 ms in steps of 10 ms, that begins a
+        # region with min_speech_duration_ms 0 and is dropped with the default. Which lengths those are depends on the
+        # audio, since a region ends only once the probability falls, after its speech.
+        cuts = [r for k, r in enumerate(found) if k + 1 < len(found) and found[k + 1]["start"] - r["end"] < 0.05]
+        assert cuts, found
+        short_path = os.path.join(work, "speech-cli-smoke-cut.wav")
+        flags = region_cut.detection_flags(0.5, 300, 500, 2)
+        for tail in range(200, 0, -10):
+            short = joined[:2 * round((cuts[0]["end"] + tail / 1000) * rate)] + b"\0" * 2 * rate
+            with open(short_path, "wb") as f:
+                f.write(b"RIFF" + struct.pack("<I", 36 + len(short)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+                        + b"data" + struct.pack("<I", len(short)) + short)
+            speech_only = json.loads(run("vad", vad, "--format", "json", "--device", "cpu", *flags, short_path).stdout)["regions"]
+            heard = json.loads(run("vad", vad, "--format", "json", "--device", "cpu", *flags, "--min-speech-duration-ms", "0",
+                                   short_path).stdout)["regions"]
+            if speech_only[-1]["end"] == cuts[0]["end"] and heard[-1]["start"] > cuts[0]["end"]:
+                break
+        else:
+            raise SystemExit(f"no stretch of 10 to 200 ms of speech after the cut at {cuts[0]['end']} s is found as speech and dropped")
+        want = region_cut.padded([(r["start"], r["end"]) for r in speech_only], 300, 500, len(short) / 2 / rate)
+        # Fed as it is said, in pieces of 20 ms, so that the region is given before the speech after it is dropped.
+        process = subprocess.Popen([speech, "asr", model, "--vad", vad, "--format", "json", "--rate", str(rate), *detection, *options, "-"],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        lines = []
+        reader = threading.Thread(target=lambda: lines.extend(process.stdout))
+        reader.start()
+        errors = []
+        threading.Thread(target=lambda: errors.extend(process.stderr), daemon=True).start()
+        while not any(b"reading 16-bit PCM" in line for line in errors):
+            assert process.poll() is None, b"".join(errors)
+            time.sleep(0.05)
+        started = time.perf_counter()
+        piece = rate // 50 * 2
+        for k, at in enumerate(range(0, len(short), piece)):
+            time.sleep(max(0.0, started + k * 0.02 - time.perf_counter()))
+            process.stdin.write(short[at:at + piece])
+            process.stdin.flush()
+        process.stdin.close()
+        reader.join()
+        assert process.wait() == 0, b"".join(errors)
+        events = [json.loads(line) for line in lines]
+        bounds = [(e["audio_start_ms"], next(x["audio_end_ms"] for x in events if x["item_id"] == e["item_id"] and x["type"].endswith(".speech_stopped")))
+                  for e in events if e["type"].endswith(".speech_started")]
+        assert bounds == [(milliseconds(round(a * rate) / rate), milliseconds(round(b * rate) / rate)) for a, b in want], (bounds, want)
+        os.remove(short_path)
+        got = json.loads(run("asr", model, "--vad", vad, "--format", "json", *(["--timestamps"] if timed else []), *options, silence).stdout)
+        assert got == {"file": silence, "text": "", "stop": "complete", **({"segments": [], "tokens": []} if timed else {})}, got
+        print(f"asr --vad and asr --vad -: {counted[0]} and, with a longest region of 2 s, {counted[1]} regions of {len(joined) / 2 / rate:.1f} s, "
+              f"the worker's ends of the regions{' with their times' if timed else ''} joined from a file, and each utterance from stdin "
+              f"speech_started and speech_stopped at its region's bounds and completed with the worker's text; a region cut within its speech "
+              f"and followed by {tail} ms of speech too short to keep, padded from stdin as in a file; a file of silence gives an empty text")
         # Fed as fast as it is said, the first of the longest dump's utterances gets deltas before it is committed.
         longest = max(pcms, key=len)
         process = subprocess.Popen([speech, "asr", model, "--vad", vad, "--format", "json", "--rate", str(rate), *options, "-"], stdin=subprocess.PIPE,
@@ -876,7 +959,35 @@ elif info["task"] == "recognition":
         deltas = [e["delta"] for e in events if e["item_id"] == first and e["type"].endswith(".delta")]
         before = kinds[:kinds.index("committed")].count("delta")
         assert before and all(deltas) and kinds[0] == "speech_started" and kinds[-1] == "completed", kinds
-        print(f"asr --vad - in real time: {before} deltas of {len(longest) / 2 / rate:.1f} s of speech before its commit, {''.join(deltas)[:30]!r}")
+        # Each utterance's deltas join into its text, or stop where the text does not go on from what they gave before
+        # its commit; a request that streams (Nemotron 3.5 ASR Streaming, or Haas-ja-v1.5 given --chunk-size-ms) gives a
+        # beginning of the text, whose stream's end it is, unless the longest region cut the utterance's region, past
+        # which the stream may have heard. The texts are those of the same audio as a file.
+        chunk = next((o for o in info["options"] if o["name"] == "chunk_size_ms"), None)
+        streams = chunk is not None and ("default" in chunk or any(o.startswith("--chunk-size-ms") for o in options))
+        fed_path = os.path.join(work, "speech-cli-smoke-fed.wav")
+        with open(fed_path, "wb") as f:
+            f.write(b"RIFF" + struct.pack("<I", 36 + len(fed)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+                    + b"data" + struct.pack("<I", len(fed)) + fed)
+        found = json.loads(run("vad", vad, "--format", "json", "--device", "cpu", *region_cut.detection_flags(0.5, 300, 500, 10),
+                               fed_path).stdout)["regions"]
+        by_longest = region_cut.cut_by_longest([(r["start"], r["end"]) for r in found], 500)
+        items = list(dict.fromkeys(e["item_id"] for e in events))
+        assert len(items) == len(by_longest), (items, found)
+        parts = []
+        for item, longest_cut in zip(items, by_longest):
+            mine = [e for e in events if e["item_id"] == item]
+            kinds = [e["type"].rsplit(".", 1)[1] for e in mine]
+            text = mine[-1]["transcript"]
+            said = "".join(e["delta"] for e in mine[:kinds.index("committed")] if e["type"].endswith(".delta"))
+            assert "".join(e["delta"] for e in mine if e["type"].endswith(".delta")) == (text if text.startswith(said) else said), (said, text)
+            assert not streams or longest_cut or text.startswith(said), (said, text)
+            parts.append((mine[0]["audio_start_ms"] / 1000, {"text": text, "stop": mine[-1]["stop"]}))
+        filed = json.loads(run("asr", model, "--vad", vad, "--format", "json", *options, fed_path).stdout)
+        os.remove(fed_path)
+        assert joined_transcript(parts, False)["text"] == filed["text"], (parts, filed)
+        print(f"asr --vad - in real time: {before} deltas of {len(longest) / 2 / rate:.1f} s of speech before its commit, {''.join(deltas)[:30]!r}, "
+              f"{len(parts)} utterances, {sum(by_longest)} of them cut by the longest region, with the texts of the same audio as a file")
         for command in (["--live"], ["-"], ["--vad", vad, "--live", long], ["--vad", vad, "-", long], ["--vad", vad, "--rate", "8000", long],
                         ["--vad", vad, "--rate", "0", "-"], ["--vad", vad, "--timestamps", "-"], []):
             r = run("asr", model, *command, *options, input=b"", code=2)

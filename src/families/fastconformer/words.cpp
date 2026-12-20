@@ -45,6 +45,8 @@ std::string strip(const std::string & text) {
 
 }  // namespace
 
+std::string words_text(const Detokenizer & detokenizer, const std::vector<int32_t> & ids) { return strip(detokenizer.text(ids)); }
+
 std::vector<std::string> word_entries(const std::string & words) {
     std::vector<std::string> entries;
     size_t from = 0;
@@ -67,9 +69,11 @@ WordsModel::WordsModel(const ModelFile & m)
       context_score_(m.f32("fastconformer.vocabulary.context_score")),
       depth_scaling_(m.f32("fastconformer.vocabulary.depth_scaling")),
       unk_score_(m.f32("fastconformer.vocabulary.unk_score")),
-      alpha_(m.f32("fastconformer.vocabulary.alpha")),
       speech_rms_(m.f32("fastconformer.vocabulary.speech_rms")),
-      speech_frame_(m.size("fastconformer.vocabulary.speech_frame")) {
+      speech_frame_(m.size("fastconformer.vocabulary.speech_frame")),
+      default_alpha_{m.f32("fastconformer.vocabulary.alpha"), m.u32("fastconformer.vocabulary.alpha_words"),
+                     m.f32("fastconformer.vocabulary.least_alpha"), m.u32("fastconformer.vocabulary.least_alpha_words"),
+                     m.u32("fastconformer.vocabulary.alpha_decimals")} {
     for (size_t i = 0; i < pieces_.size(); i++) id_of_.emplace(pieces_[i], (int32_t) i);
 }
 
@@ -121,21 +125,19 @@ BoostingTree WordsModel::tree(const Vocabulary & vocabulary) const {
 
 WordsText WordsModel::recognize(Recognizer & recognizer, const Vocabulary & vocabulary, bool guard, const std::vector<float> & samples,
                                 const std::vector<float> & projected, const std::string & name, DecodeOn on,
-                                const DecodingProgress & progress) const {
+                                const DecodingProgress & progress, int mode) const {
     const Detokenizer & detokenizer = recognizer.detokenizer();
     WordsText out;
-    const Decoding plain = recognizer.decoding(projected, name, on, [&](double done) { return !progress || progress(done / 2); });
-    out.plain = strip(detokenizer.text(plain.ids));
+    const Decoding plain = recognizer.decoding(projected, name, on, [&](double done) { return !progress || progress(done / 2); }, mode);
+    out.plain = words_text(detokenizer, plain.ids);
     out.speech = has_speech(samples, speech_rms_, (size_t) speech_frame_);
-    std::string text = out.plain;
     if (out.speech) {
         const BoostingTree boosting = tree(vocabulary);
         const Decoding boosted = recognizer.decoding(projected, name, on, [&](double done) { return !progress || progress((1 + done) / 2); },
-                                                     Boost{boosting, vocabulary.alpha()});
-        out.boosted = strip(detokenizer.text(boosted.ids));
-        if (out.boosted != out.plain) text = guard ? guarded(out.plain, out.boosted, vocabulary) : out.boosted;
+                                                     Boost{boosting, vocabulary.alpha()}, mode);
+        out.boosted = words_text(detokenizer, boosted.ids);
     }
-    out.text = vocabulary.format(text);
+    out.text = chosen(out.plain, out.boosted, vocabulary, guard, out.speech);
     return out;
 }
 
