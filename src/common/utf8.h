@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <vector>
@@ -19,3 +20,10 @@ std::string encode_utf8(const std::vector<uint32_t> & code_points);
  * String::from_utf8_lossy() and Python's errors="replace" replace them.
  */
 std::string replace_invalid_utf8(const std::string & s);
+
+/**
+ * Opens `path`, given as UTF-8, in `mode` in this binary's C runtime. On Windows, std::fopen reads the path in the
+ * system code page, and ggml_fopen() opens in ggml's C runtime when ggml is a shared library, whose FILE * cannot be
+ * read or closed here when the C runtime is linked statically.
+ */
+FILE * open_file(const std::string & path, const char * mode);

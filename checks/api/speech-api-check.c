@@ -13,10 +13,10 @@
  * cancels a request from another thread and one before it runs, and runs requests from two threads at once.
  * Irodori-TTS's own checks are in speech-api-irodori.c.
  *
- * With a recognition model (transcribe), speech-api-recognition.c, which takes F32 or F16 weights only, with a
- * detection model (detect), speech-api-detection.c and speech-api-detection-stream.c, and with a diarization model
- * (diarize), speech-api-diarization.c, with an enhancement model (enhance), speech-api-enhancement.c, and with a
- * dialogue model (dialogue), speech-api-dialogue.c.
+ * With a recognition model (transcribe), speech-api-recognition.c, which takes F32 or F16 weights only, and for one that
+ * streams speech-api-transcription-stream.c, with a detection model (detect), speech-api-detection.c and
+ * speech-api-detection-stream.c, and with a diarization model (diarize), speech-api-diarization.c, with an enhancement
+ * model (enhance), speech-api-enhancement.c, and with a dialogue model (dialogue), speech-api-dialogue.c.
  *
  * With --make-drama3-voice, Drama 3's voice files of a recording and its transcript, of them put together as two
  * speakers, and the ones refused (speech-api-drama3.c), then refuses the recording added alone and speaks both voices.
@@ -24,7 +24,7 @@
  * usage: speech-api-check <model.gguf> <out.wav> [--device NAME] [--voice NAME=FILE]...
  *                         [--make-voice <reference.wav> <voice.gguf>]
  *                         [--make-drama3-voice <reference.wav> <transcript> <voice.gguf>]
- *        speech-api-check transcribe <model.gguf> <dump folder>... [--device NAME]
+ *        speech-api-check transcribe <model.gguf> <dump folder>... [--device NAME] [--voice NAME=FILE]...
  *        speech-api-check detect <model.gguf> <dump folder>... [--device NAME]
  *        speech-api-check diarize <model.gguf> <input folder>... [--device NAME]
  *        speech-api-check enhance <model.gguf> <dump folder>... [--device NAME]
@@ -500,8 +500,12 @@ static int check_model(speech_model * model, const char * model_path, const char
     audio.n = 0;
     ok &= expect(speak(r, &audio, NULL, NULL), SPEECH_OK, NULL, "a request of neutral values");
     r = new_request(model, NULL, voice, 13);
-    ok &= expect(speech_request_set_audio(r, audio.samples, audio.n, rate), SPEECH_ERROR_UNSUPPORTED, "audio", "audio for a synthesis");
+    // A model that continues audio takes it with original_text; the others refuse it.
+    if (!speech_model_info_takes(info, SPEECH_OPT_ORIGINAL_TEXT)) {
+        ok &= expect(speech_request_set_audio(r, audio.samples, audio.n, rate), SPEECH_ERROR_UNSUPPORTED, "audio", "audio for a synthesis");
+    }
     ok &= expect(speech_transcribe(r), SPEECH_ERROR_UNSUPPORTED, NULL, "speech_transcribe() of a synthesis model");
+    ok &= check_transcription_refused(model, rate) == 0;
     ok &= expect(speech_detect(r), SPEECH_ERROR_UNSUPPORTED, NULL, "speech_detect() of a synthesis model");
     speech_detection * detection = NULL;
     ok &= expect(speech_detection_start(r, rate, &detection), SPEECH_ERROR_UNSUPPORTED, NULL, "a detection of a synthesis model") &&
@@ -552,7 +556,7 @@ int main(int argc, char ** argv) {
         fprintf(stderr,
                 "usage: %s <model.gguf> <out.wav> [--device NAME] [--voice NAME=FILE]... "
                 "[--make-voice <reference.wav> <voice.gguf>] [--make-drama3-voice <reference.wav> <transcript> <voice.gguf>]\n"
-                "       %s transcribe <model.gguf> <dump folder>... [--device NAME]\n"
+                "       %s transcribe <model.gguf> <dump folder>... [--device NAME] [--voice NAME=FILE]...\n"
                 "       %s detect <model.gguf> <dump folder>... [--device NAME]\n"
                 "       %s diarize <model.gguf> <input folder>... [--device NAME]\n"
                 "       %s enhance <model.gguf> <dump folder>... [--device NAME]\n"

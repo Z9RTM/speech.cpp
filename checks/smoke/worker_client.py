@@ -167,7 +167,9 @@ def check_model_information(speech, model, loaded, added_voices=()):
     # What the library says of an added voice is read from its file, which the model file's information cannot give.
     said = {v["name"]: v["description"] for v in loaded.get("voices", []) if isinstance(v.get("description"), str)}
     for name in added_voices:
-        want["voices"].append({"name": name, "language": "", "gender": "", "description": said.get(name, "")})
+        # A model of another task than synthesis lists no voices but in the choices of its option voice.
+        if "voices" in want:
+            want["voices"].append({"name": name, "language": "", "gender": "", "description": said.get(name, "")})
         for option in want["options"]:
             if option["name"] == "voice":
                 option["choices"].append(name)
@@ -199,24 +201,55 @@ def pcm16(samples):
 REFERENCE_TYPES = (0, 1)
 
 
+def dump_vocabularies(dump, takes):
+    """Each vocabulary of a dump's words/ (dump.py --words, or --stream --words) where the model takes keywords, as
+    (name, members, text): the vocabulary as keywords, its keywords_alpha where it gives one, since the option has no
+    default of its own, its keywords_guard where it is false, and the text of its meta.json."""
+    folder = os.path.join(dump, "words")
+    out = []
+    for name in sorted(os.listdir(folder)) if "keywords" in takes and os.path.isdir(folder) else []:
+        if not os.path.isfile(os.path.join(folder, name, "meta.json")):
+            continue
+        with open(os.path.join(folder, name, "meta.json"), encoding="utf-8") as f:
+            dumped = json.load(f)
+        v = dumped["vocabulary"]
+        members = {"keywords": "\n".join(v["words"])}
+        if v["alpha"] is not None:
+            members["keywords_alpha"] = v["alpha"]
+        if not v["guard"]:
+            members["keywords_guard"] = False
+        out.append((name, members, dumped["text"]))
+    return out
+
+
 def dump_requests(speech, model, dump, options=()):
     """The requests of a dump of a recognition model's reference, each as (name, members, text, languages): for one of
     reference/fastconformer/dump.py, the request without options, the dump's text and no language, since FastConformer
-    writes none, then, for a model that takes the option decoding (read with speech info --json), a request with each
-    decoding other than the default and the text in the dump's folder of its name, and for one that takes the option
+    writes none, or, for a dump in a transcript mode other than the model's default, which its meta.json names, the
+    request with that transcript_mode alone, or, for a dump of dump.py --stream, the request with the chunk_size_ms and
+    right_context_ms its meta.json names and its transcript mode where that is not the model's default, and the same
+    request with each vocabulary of its words/ (dump.py --stream --words) as below, then, for a model that takes the option decoding (read with speech info
+    --json), a request with each decoding other than the default and the text in the dump's folder of its name, and for one that takes the option
     keywords, a request with each vocabulary of the dump's words/ (dump.py --words) as its keywords, its keywords_alpha
-    where it is not the model's default and its keywords_guard where it is false, and the text of its meta.json; for one of
-    reference/qwen3-asr/dump.py, which keeps each request in a folder of its own, auto, forced, auto-prompt and
+    where the vocabulary gives one, since the option has no default of its own, its keywords_guard where it is false,
+    and the text of its meta.json, each request of a dump of dump.py --speaker with the voice its meta.json names; for one of reference/qwen3-asr/dump.py, which keeps each request in a folder of its own, auto, forced, auto-prompt and
     forced-prompt, the forced language given by the tag of general.languages whose name qwen3-asr.language_names gives
     (read with speech info --json --meta), the prompt by its text, and the language qwen-asr parsed by its tag, or
-    none; for one of reference/nemotron-transcribe/dump.py, whose meta.json holds its prompt and text, the request whose
+    none; for one of reference/cohere-transcribe/dump.py, whose meta.json holds its language, or null for auto, and its
+    transcript mode, the request with the language where it is forced and the mode where it is not the model's default,
+    its text, and the forced language or none, since the model writes none, after the request without options and the
+    text `speech asr` gives it where the dump's request has options; for one of reference/nemotron-transcribe/dump.py, whose meta.json holds its prompt and text, the request whose
     prompt that is, auto without a prompt for the model card's verbatim instruction, with the context terms as its
     prompt for the contextual one, and speakers with the option speakers for its prompt for speaker tags, which
     nemotron-transcribe.prompt names (read with speech info --json --meta), its text, without the speaker tags and the
     whitespace after each for speakers, and no language, since the model writes none. A dump of another prompt is no
-    request's, and is refused.
+    request's, and is refused. For one of reference/fastconformer/dump_streaming.py, which keeps each chunk and prompt
+    in a folder of its own, the request of the file's default chunk and prompt without options, then each other chunk
+    and prompt with chunk_size_ms and the prompt's language (read with speech info --json --meta), the text NeMo's
+    strip_lang_tags leaves and the language of the last tag NeMo's decoding wrote.
 
-    The text and languages are the reference's for weights in F32 or F16. A quantized file's rounding may change a word
+    The text and languages are the reference's for weights in F32 or F16 but a streaming model's. A quantized file's
+    rounding, or the audio's rounding to 16-bit samples at a streaming model's near tie, may change a word
     of a long recording, which points to no defect of the entry point a smoke script drives, so for one the text and
     languages are what `speech asr` of the same build gives for the dump's audio as 16-bit samples, with the request's
     members and `options`, the flags that started the worker or the server."""
@@ -241,22 +274,62 @@ def dump_requests(speech, model, dump, options=()):
         else:
             raise SystemExit(f"{dump} asks {asked!r}, which no request's prompt is")
         return library_texts(speech, model, dump, options, [(name, members, text, [])])
+    clip = {}
+    if os.path.isfile(os.path.join(dump, "meta.json")):
+        with open(os.path.join(dump, "meta.json"), encoding="utf-8") as f:
+            clip = json.load(f)
+    if "transcript_mode" in clip:
+        r = subprocess.run([speech, "info", model, "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        takes = {o["name"]: o for o in json.loads(r.stdout)["options"]}
+        members = {"language": clip["language"]} if clip["language"] else {}
+        if clip["transcript_mode"] != takes["transcript_mode"]["default"]:
+            members["transcript_mode"] = clip["transcript_mode"]
+        asked = ("-".join(str(v) for v in members.values()) or "auto", members, text(dump), [clip["language"]] if clip["language"] else [])
+        if not members:
+            return library_texts(speech, model, dump, options, [asked])
+        # The reference has no text of the request without options of a dump that forces a language or a mode.
+        return library_texts(speech, model, dump, options, [("auto", {}, None, [])], rounded=True) + library_texts(speech, model, dump, options, [asked])
+    if "heard_samples" in clip:
+        r = subprocess.run([speech, "info", model, "--json", "--meta"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        meta = json.loads(r.stdout)["meta"]
+        frame_ms = meta["fastconformer.frontend.hop_length"] * meta["fastconformer.encoder.subsampling_factor"] * 1000 // meta["speech.sample_rate"]
+        default = (meta["fastconformer.streaming.default_chunk_frames"] * frame_ms, meta["fastconformer.prompt.default"])
+        requests = []
+        for chunk_ms in [n * frame_ms for n in meta["fastconformer.streaming.chunk_frames"]]:
+            for prompt in clip["languages"]:
+                folder = os.path.join(dump, f"{chunk_ms}ms", prompt)
+                if not os.path.isfile(os.path.join(folder, "meta.json")):
+                    continue
+                with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
+                    dumped = json.load(f)
+                languages = [dumped["tags"][-1][1:3]] if dumped["tags"] else []
+                if (chunk_ms, prompt) == default:
+                    requests.insert(0, ("auto", {}, dumped["text_stripped"], languages))
+                else:
+                    requests.append((f"{chunk_ms}ms-{prompt}", {"chunk_size_ms": chunk_ms, "language": prompt}, dumped["text_stripped"], languages))
+        # The stream meets near ties, where NeMo's two likeliest labels lie within a few thousandths, which the audio's
+        # rounding to 16-bit samples decides either way: one in the 3 FLEURS ja_jp utterances of DeNA's fine-tune at
+        # 560 ms (軍頭 for 軍闘), where the float samples give NeMo's text.
+        return library_texts(speech, model, dump, options, requests, rounded=True)
     if not os.path.isfile(os.path.join(dump, "auto", "meta.json")):
         r = subprocess.run([speech, "info", model, "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         takes = {o["name"]: o for o in json.loads(r.stdout)["options"]}
+        # A dump of dump.py --speaker follows the speaker of its voiceprint, a voice of the same name added with --add-voice.
+        voice = {"voice": clip["speaker"]} if "speaker" in clip else {}
+        if "chunk_size_ms" in clip:
+            members = {"chunk_size_ms": clip["chunk_size_ms"], "right_context_ms": clip["right_context_ms"], **voice}
+            if clip["mode"] != takes["transcript_mode"]["default"]:
+                members["transcript_mode"] = clip["mode"]
+            name = f"stream-{clip['chunk_size_ms']}ms-{clip['right_context_ms']}ms"
+            requests = [(name, members, text(dump), [])]
+            # Each vocabulary the stream was dumped with (dump.py --stream --words), as keywords of the same stream.
+            requests += [(f"{name}-keywords-{n}", {**members, **m}, t, []) for n, m, t in dump_vocabularies(dump, takes)]
+            return library_texts(speech, model, dump, options, requests)
+        if clip.get("mode") and clip["mode"] != takes["transcript_mode"]["default"]:
+            return library_texts(speech, model, dump, options, [(clip["mode"], {"transcript_mode": clip["mode"], **voice}, text(dump), [])])
         others = [c for c in takes["decoding"]["choices"] if c != takes["decoding"]["default"]] if "decoding" in takes else []
-        requests = [("auto", {}, text(dump), [])] + [(c, {"decoding": c}, text(os.path.join(dump, c)), []) for c in others]
-        folder = os.path.join(dump, "words")
-        for name in sorted(os.listdir(folder)) if "keywords" in takes and os.path.isdir(folder) else []:
-            with open(os.path.join(folder, name, "meta.json"), encoding="utf-8") as f:
-                dumped = json.load(f)
-            v = dumped["vocabulary"]
-            members = {"keywords": "\n".join(v["words"])}
-            if v["alpha"] != takes["keywords_alpha"]["default"]:
-                members["keywords_alpha"] = v["alpha"]
-            if not v["guard"]:
-                members["keywords_guard"] = False
-            requests.append((f"keywords-{name}", members, dumped["text"], []))
+        requests = [("auto", voice, text(dump), [])] + [(c, {"decoding": c, **voice}, text(os.path.join(dump, c)), []) for c in others]
+        requests += [(f"keywords-{n}", m, t, []) for n, m, t in dump_vocabularies(dump, takes)]
         return library_texts(speech, model, dump, options, requests)
     r = subprocess.run([speech, "info", model, "--json", "--meta"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
     meta = json.loads(r.stdout)["meta"]
@@ -310,16 +383,17 @@ def recognition_defaults(options, takes):
     return defaults
 
 
-def library_texts(speech, model, dump, options, requests):
-    """`requests` as they are for weights in F32 or F16, and otherwise with the text and languages of `speech asr`, each
-    with the defaults the flags `options` set, overridden by the request's own members as the worker and the server
-    override them."""
+def library_texts(speech, model, dump, options, requests, rounded=False):
+    """`requests` as they are for weights in F32 or F16, and otherwise, or where the audio's rounding to 16-bit samples
+    may change the text (`rounded`), with the text and languages of `speech asr`, each with the defaults the flags
+    `options` set, overridden by the request's own members as the worker and the server override them."""
     r = subprocess.run([speech, "info", model, "--json", "--meta"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
     info = json.loads(r.stdout)
-    if info["meta"]["general.file_type"] in REFERENCE_TYPES:
+    if info["meta"]["general.file_type"] in REFERENCE_TYPES and not rounded:
         return requests
     takes = {o["name"]: o for o in info["options"]}
     defaults = recognition_defaults(options, takes)
+    added = [f for i, o in enumerate(options) if i > 0 and options[i - 1] == "--add-voice" for f in ("--add-voice", o)]
     rate = info["sample_rate"]
     pcm = pcm16(read_npy(os.path.join(dump, "audio.npy")))
     with tempfile.TemporaryDirectory() as temp:
@@ -333,7 +407,7 @@ def library_texts(speech, model, dump, options, requests):
             for k, v in (defaults | members).items():
                 flag = "--" + k.replace("_", "-")
                 flags += [f"{flag}={str(v).lower()}"] if k in takes and takes[k]["type"] == "bool" else [flag, str(v)]
-            r = subprocess.run([speech, "asr", model, path, "--format", "json", *flags], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            r = subprocess.run([speech, "asr", model, path, "--format", "json", *added, *flags], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             if r.returncode != 0:
                 raise SystemExit(f"speech asr exited with {r.returncode} on {dump}: {r.stderr.decode(errors='replace')[-800:]}")
             end = json.loads(r.stdout)

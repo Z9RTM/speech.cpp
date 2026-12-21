@@ -27,7 +27,6 @@
 #include "args.h"
 #include "backend.h"
 #include "compare.h"
-#include "ggml-cpu.h"
 #include "haru/dialogue.h"
 #include "haru/layout.h"
 #include "json-reader.h"
@@ -138,7 +137,7 @@ int main(int argc, char ** argv) {
     // session in bfloat16 on MPS, replayed with the same draws and tokens, gives 29.8 dB for ja-speak's first latent
     // against its float32 dump, and 5.2 dB for its latents and 3.3 dB for its audio over the conversation, where Metal
     // gives 10.9 and 6.0 dB.
-    const bool cpu = ggml_backend_is_cpu(backend);
+    const bool cpu = is_cpu_backend(backend);
     bool ok = true;
     const std::vector<int32_t> tokens = read_npy(dir + "/prompt_tokens.npy").i32;
     const bool prompt_ok = stages.prompt_tokens == tokens;

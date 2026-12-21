@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -111,7 +112,9 @@ int main(int argc, char ** argv) {
                     const JsonValue & v = at(meta, "vocabulary");
                     std::vector<std::string> entries;
                     for (const JsonValue & word : at(v, "words").items) entries.push_back(word.text);
-                    const Vocabulary vocabulary(entries, std::stof(at(v, "alpha").text));
+                    const JsonValue & alpha = at(v, "alpha");
+                    const Vocabulary vocabulary(entries, alpha.kind == JsonValue::Kind::Null ? std::nullopt : std::optional<float>(std::stof(alpha.text)),
+                                                words->default_alpha());
                     const bool guard = at(v, "guard").boolean;
                     cases++;
                     std::printf("%s %s\n", d.filename().u8string().c_str(), w.filename().u8string().c_str());
@@ -152,12 +155,14 @@ int main(int argc, char ** argv) {
                     bool texts = speech == at(meta, "has_speech").boolean;
                     if (guard) texts = texts && guarded(plain, boosted, vocabulary) == at(meta, "guarded").text;
                     for (const DecodeOn on : places) {
-                        const WordsText found = words->recognize(recognizer, vocabulary, guard, audio, dump_projected, name, on, {});
+                        const WordsText found = words->recognize(recognizer, vocabulary, guard, audio, dump_projected, name, on, {}, 0);
                         texts = texts && found.plain == plain && (!speech || found.boosted == boosted) && found.text == want;
                         if (found.text != want) std::printf("    got  %s\n    want %s\n", found.text.c_str(), want.c_str());
                     }
-                    const std::vector<float> from_audio = recognizer.encode(recognizer.frontend().features(audio), recognizer.frontend().frames(audio.size()));
-                    const WordsText heard = words->recognize(recognizer, vocabulary, guard, audio, from_audio, name, DecodeOn::Cpu, {});
+                    int64_t frames = 0;
+                    const std::vector<float> features = recognizer.features(audio, frames);
+                    const std::vector<float> from_audio = recognizer.encode(features, frames);
+                    const WordsText heard = words->recognize(recognizer, vocabulary, guard, audio, from_audio, name, DecodeOn::Cpu, {}, 0);
                     std::printf("  speech %s, guarded and written %s; from the audio: %s\n", speech ? "yes" : "no", texts ? "equal" : "DIFFER",
                                 heard.text == want ? "equal" : "DIFFERS");
                     ok = ok && texts && heard.text == want;

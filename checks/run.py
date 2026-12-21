@@ -11,7 +11,7 @@ GPU once with each attention. A check whose dumps or inputs are missing is skipp
 A check that exits with 2 refused its arguments, as a check refuses weights it cannot judge; that is reported apart and
 does not fail the run. Any other exit but 0 fails it. Each check's whole output goes to a log of its own in --logs.
 
-families: qwen3-tts, irodori-tts, drama3, haru, qwen3-asr, nemotron-transcribe, fastconformer, silero-vad, sortformer, semamba, common
+families: qwen3-tts, irodori-tts, drama3, haru, qwen3-asr, nemotron-transcribe, cohere-transcribe, fastconformer, kanaria, silero-vad, sortformer, semamba, common
 (the checks that take no model), all
 
 usage: python3 checks/run.py <family>... [--build DIR] [--devices cpu,gpu] [--types F32] [--models PATH...]
@@ -30,11 +30,13 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FAMILIES = ["qwen3-tts", "irodori-tts", "drama3", "haru", "qwen3-asr", "nemotron-transcribe", "fastconformer", "silero-vad", "sortformer", "semamba",
+FAMILIES = ["qwen3-tts", "irodori-tts", "drama3", "haru", "qwen3-asr", "nemotron-transcribe", "cohere-transcribe", "fastconformer", "kanaria", "silero-vad", "sortformer", "semamba",
             "common"]
-# general.file_type's values of the weight types speech.cpp writes, as weight_types() of src/common/storage.cpp lists
-# them; a script cannot read that table.
-FILE_TYPES = {0: "F32", 1: "F16", 7: "Q8_0", 18: "Q6_K", 16: "Q5_K", 14: "Q4_K", 25: "IQ4_NL"}
+# general.file_type's values of the weight types speech.cpp writes, and of those a converter alone writes, as
+# weight_types() and converted_weight_types() of src/common/storage.cpp list them; a script cannot read that table.
+FILE_TYPES = {0: "F32", 1: "F16", 7: "Q8_0", 18: "Q6_K", 16: "Q5_K", 14: "Q4_K", 25: "IQ4_NL", 28: "IQ2_S", 39: "NVFP4"}
+# The build of Haru-122B-A10B-Preview a file of each converted weight type is, which reference/haru/dump_moe.py records.
+HARU_BUILDS = {"NVFP4": "NVFP4", "IQ2_S": "IQ2_S-IQ4_XS"}
 REFUSED = 2
 
 SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
@@ -84,10 +86,17 @@ class Model:
         self.name = keys["general.name"]
         self.type = FILE_TYPES.get(keys.get("general.file_type"), str(keys.get("general.file_type")))
         self.layout = keys["speech.layout"]
+        # Whether a FastConformer model streams chunk by chunk, whose dumps are dump_streaming.py's.
+        self.streaming = keys.get("fastconformer.encoder.attention") == "rel_pos_chunked"
+        # Whether a FastConformer model decodes with a CTC head, whose check is fastconformer-ctc-check's.
+        self.ctc = keys.get("fastconformer.decoder.kind") == "ctc"
+        # Whether a FastConformer model's file holds a speaker network, whose dumps are dump_speaker.py's.
+        self.speaker = keys.get("fastconformer.speaker.network", "none") != "none"
         self.repository = keys.get("general.source.repo_url", "")
         # general.source.url names the revision, as https://huggingface.co/<repository>/tree/<revision>.
         self.revision = keys.get("general.source.url", "").rstrip("/").rsplit("/", 1)[-1]
         self.captions = bool(keys.get("irodori-tts.caption_condition"))
+        self.normalizer = keys.get("irodori-tts.text.normalizer")
 
     def label(self):
         return f"{self.name} {self.type}"
@@ -240,7 +249,9 @@ def decoder_text(dumps, ctx):
 
 
 def irodori_tts(model, devices, ctx):
-    out = os.path.join(ctx.reference, "irodori-tts", "out")
+    # v5's official code reads no checkpoint of v4, so its dumps are in a folder of their own.
+    folder = "irodori-tts-v5" if model.normalizer == "v5" else "irodori-tts"
+    out = os.path.join(ctx.reference, folder, "out")
     if not os.path.isdir(out):
         return [missing("irodori-tts", model.label(), out)]
     runs = [Run("irodori-window-check", [], None, "")] if model is ctx.first.get("irodori-tts") else []
@@ -340,6 +351,36 @@ def qwen3_asr(model, devices, ctx):
     return runs
 
 
+def cohere_transcribe(model, devices, ctx):
+    out = os.path.join(ctx.reference, "cohere-transcribe", "out")
+    absent = named_dumps("cohere-transcribe", model, out)
+    if absent:
+        return [absent]
+    # The cut of long audio and the features run on the host.
+    runs = [Run("cohere-transcribe-frontend-check", [model.path, out], None, model.label())]
+    # The words and labels of texts run on the host.
+    texts = os.path.join(out, "texts.json")
+    runs += reading([texts], [Run("cohere-transcribe-text-check", [model.path, texts], None, model.label())])
+    for device in devices:
+        runs.append(runs_on(device, "cohere-transcribe-encoder-check", model, [out]))
+        runs.append(runs_on(device, "cohere-transcribe-decoder-check", model, [out]))
+        runs.append(runs_on(device, "cohere-transcribe-alignment-check", model, [out]))
+    return runs
+
+
+def kanaria(model, devices, ctx):
+    out = os.path.join(ctx.reference, "kanaria", "out")
+    absent = named_dumps("kanaria", model, out)
+    if absent:
+        return [absent]
+    # The features run on the host.
+    runs = [Run("kanaria-frontend-check", [model.path, out], None, model.label())]
+    for device in devices:
+        runs += attentions(device, "kanaria-encoder-check", model, [out])
+        runs += attentions(device, "kanaria-transducer-check", model, [out])
+    return runs
+
+
 def nemotron_transcribe(model, devices, ctx):
     out = os.path.join(ctx.reference, "nemotron-transcribe", "out")
     absent = named_dumps("nemotron-transcribe", model, out)
@@ -384,6 +425,9 @@ def fastconformer(model, devices, ctx):
     absent = named_dumps("fastconformer", model, out)
     if absent:
         return runs + [absent]
+    # A streaming model's dumps hold its stream, from the features to the decoding, which one check compares.
+    if model.streaming:
+        return runs + [runs_on(device, "fastconformer-streaming-check", model, [out]) for device in devices]
     runs.append(Run("fastconformer-frontend-check", [model.path, out], None, model.label()))
     # The encoding of text into the tokenizer's ids runs on the host, on the cases sentencepiece_cases.py writes of a
     # tokenizer it takes (Haas's).
@@ -392,10 +436,23 @@ def fastconformer(model, devices, ctx):
     # The recognition with a custom vocabulary, for a model whose dumps hold dump.py --words's.
     root = os.path.join(out, model.name)
     words = any(os.path.isdir(os.path.join(root, d, "words")) for d in os.listdir(root)) if os.path.isdir(root) else False
+    # The buffered stream of a model trained to stream as well, whose dumps dump.py --stream writes, and the same with a
+    # custom vocabulary, whose dumps dump.py --stream --words adds to them.
+    streams = [os.path.join(root, d) for d in os.listdir(root) if d.startswith("stream-")] if os.path.isdir(root) else []
+    buffered = bool(streams)
+    stream_words = any(os.path.isdir(os.path.join(s, d, "words")) for s in streams for d in os.listdir(s))
     for device in devices:
-        runs += [runs_on(device, f"fastconformer-{stage}-check", model, [out]) for stage in ("encoder", "transducer", "times")]
+        # The speaker network, whose voiceprint conditions the encoder, on the enrollments of dump_speaker.py.
+        if model.speaker:
+            runs += reading([os.path.join(root, "speaker")], [runs_on(device, "fastconformer-speaker-check", model, [out])])
+        stages = ("encoder", "ctc" if model.ctc else "transducer", "times")
+        runs += [runs_on(device, f"fastconformer-{stage}-check", model, [out]) for stage in stages]
         if words:
             runs.append(runs_on(device, "fastconformer-words-check", model, [out]))
+        if buffered:
+            runs.append(runs_on(device, "fastconformer-buffered-check", model, [out]))
+        if stream_words:
+            runs.append(runs_on(device, "fastconformer-stream-words-check", model, [out]))
     return runs
 
 
@@ -425,10 +482,16 @@ def haru(model, devices, ctx):
             meta = os.path.join(out, d, "meta.json")
             if os.path.isfile(meta):
                 with open(meta, encoding="utf-8") as f:
-                    if "https://huggingface.co/" + json.load(f)["model"]["repository"] == model.repository:
-                        dumps.append(os.path.join(out, d))
+                    m = json.load(f)["model"]
+                # A dump of dump_moe.py is of one build of Haru-122B-A10B-Preview, whose weights the file must hold.
+                if "https://huggingface.co/" + m["repository"] == model.repository and m.get("build") == HARU_BUILDS.get(model.type):
+                    dumps.append(os.path.join(out, d))
     if not dumps:
         return [missing(check, model.label(), f"dump of {model.name} under {out}") for check in ("haru-codec-check", "haru-text-check", "haru-head-check")]
+    if model.type in HARU_BUILDS:
+        # dump_moe.py runs the language model and the head; the codec is Haru-4B's, and the conversation a dump of dump.py.
+        return [runs_on(device, f"haru-{stage}-check", model, [d], " " + os.path.basename(d))
+                for device in devices for stage in ("text", "head") for d in dumps]
     sampling, prompt = os.path.join(out, "sampling"), os.path.join(out, "prompt")
     # The sampling and the prompt run on the host.
     runs = [Run("haru-sampling-check", [model.path, sampling, dumps[0]], None, model.label()) if os.path.isdir(sampling)
@@ -454,7 +517,7 @@ def semamba(model, devices, ctx):
 
 
 def common(ctx):
-    runs = [Run("fft-check", [], None, "")]
+    runs = [Run("fft-check", [], None, ""), Run("cpu-quota-check", [], None, "")]
     resample = os.path.join(ctx.reference, "resample", "out")
     runs.append(Run("resample-check", [resample], None, "") if os.path.isdir(resample) else missing("resample-check", "", resample))
     cases = os.path.join(ctx.reference, "unicode", "out", "normalization-cases.tsv")
@@ -464,7 +527,8 @@ def common(ctx):
 
 
 PLANS = {"qwen3-tts": qwen3_tts, "irodori-tts": irodori_tts, "drama3": drama3, "haru": haru, "qwen3-asr": qwen3_asr, "nemotron-transcribe": nemotron_transcribe,
-         "fastconformer": fastconformer, "silero-vad": silero_vad, "sortformer": sortformer, "semamba": semamba}
+         "cohere-transcribe": cohere_transcribe,
+         "fastconformer": fastconformer, "kanaria": kanaria, "silero-vad": silero_vad, "sortformer": sortformer, "semamba": semamba}
 
 
 def executable(build, check):

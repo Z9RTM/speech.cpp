@@ -28,7 +28,6 @@
 #include "drama3/layout.h"
 #include "drama3/text-model.h"
 #include "expert-placement.h"
-#include "ggml-cpu.h"
 #include "npy.h"
 #include "weight-types.h"
 
@@ -98,7 +97,7 @@ int main(int argc, char ** argv) {
     if (!takes_weights(path, model_layout, {"F32"}, "its thresholds are those measured with them")) return 2;
     ggml_backend_t backend = init_backend(args.size() > 3 ? args[3] : "");
     const bool split = args.size() > 4 && args[4] == "experts-on-cpu";
-    if (args.size() > 4 && (!split || ggml_backend_is_cpu(backend))) {
+    if (args.size() > 4 && (!split || is_cpu_backend(backend))) {
         std::fprintf(stderr, "%s: experts-on-cpu follows a GPU, and nothing else follows the device\n", args[0].c_str());
         return 2;
     }
@@ -122,7 +121,7 @@ int main(int argc, char ** argv) {
     // the CPU in F32, with 6 of 17,040 rows' experts tied, and 63.0 dB on Metal, whose matrix kernel rounds its inputs
     // to half precision, with 1,101 tied. Key heads tiled over the value heads rather than repeated in a row give
     // -3.6 dB for the Gated DeltaNet's output on the CPU.
-    const double bound_db = ggml_backend_is_cpu(backend) ? 100 : 50;
+    const double bound_db = is_cpu_backend(backend) ? 100 : 50;
     bool ok = true;
 
     {

@@ -24,6 +24,13 @@ public:
     std::string text(const std::vector<int32_t> & ids) const;
 
     /**
+     * The part of text(ids) that no id after them changes, so that it is a prefix of text() of any ids that begin with
+     * them: the text of the ids without the byte pieces that end within a character the bytes after them may complete,
+     * and without the last whitespace where what follows it may yet become a punctuation mark, which removes it.
+     */
+    std::string settled_text(const std::vector<int32_t> & ids) const;
+
+    /**
      * The text of each token as it stands in text(ids), which they make when joined: a whitespace the decoding
      * removes before a punctuation mark is taken from the token that holds it.
      */
@@ -34,6 +41,13 @@ public:
      * tests it: decode_ids_to_str([id]) in supported_punctuation.
      */
     bool punctuation(int32_t id) const;
+
+    /**
+     * Whether the token, decoded alone, begins with one of the vocabulary's punctuation marks, as CTC's
+     * _refine_timestamps() (nemo/collections/asr/parts/submodules/ctc_decoding.py) tests it: its first character in
+     * supported_punctuation.
+     */
+    bool begins_with_punctuation(int32_t id) const;
 
     /** The text of the token decoded alone, as decode_ids_to_str([id]) writes it: U+FFFD for a byte piece past ASCII. */
     std::string decoded_alone(int32_t id) const;

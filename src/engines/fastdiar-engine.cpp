@@ -6,12 +6,12 @@
 #include <string>
 #include <vector>
 
+#include "backend.h"
 #include "engine.h"
 #include "fastdiar/encoder.h"
 #include "fastdiar/labels.h"
 #include "fastdiar/layout.h"
 #include "fastdiar/vad.h"
-#include "ggml-cpu.h"
 #include "silero-vad/detector.h"
 
 namespace {
@@ -79,9 +79,11 @@ private:
 
 class FastdiarEngine : public Engine {
 public:
-    FastdiarEngine(const std::string & path, ggml_backend_t backend)
-        : path_(path), backend_(backend), cpu_(ggml_backend_cpu_init(), ggml_backend_free),
-          // The official runs its VAD on the CPU, and Silero's graphs are not for a GPU.
+    FastdiarEngine(const std::string & path, ggml_backend_t backend, int threads)
+        : path_(path), backend_(backend),
+          // The official runs its VAD on the CPU, and Silero's graphs are not for a GPU. The CPU backend is started
+          // through the device registry, so that a build whose ggml loads backends at run time finds it.
+          cpu_(start_device(find_device("cpu"), threads), ggml_backend_free),
           detector_(path, cpu_.get(), fastdiar::layout, fastdiar::is_vad_tensor) {}
 
     std::vector<SpeakerSegment> diarize(const std::vector<float> & samples, const RequestValues &, Run & run) override {
@@ -122,6 +124,6 @@ FamilyInfo describe_fastdiar(const std::shared_ptr<const ModelFile> &) {
     return {};
 }
 
-std::unique_ptr<Engine> load_fastdiar(const std::string & path, ggml_backend_t backend, int) {
-    return std::make_unique<FastdiarEngine>(path, backend);
+std::unique_ptr<Engine> load_fastdiar(const std::string & path, ggml_backend_t backend, int threads) {
+    return std::make_unique<FastdiarEngine>(path, backend, threads);
 }

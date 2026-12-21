@@ -5,27 +5,42 @@ description: Take a change to speech.cpp from a branch to main. Covers the workt
 
 # From a branch to main
 
-Every change reaches main through a pull request; nobody commits on main. A pull request is one coherent unit, and
-may be large: a model's options, a feature with its page and docs, a set of fixes in one area.
+AGENTS.md's [Pull requests](../../AGENTS.md#pull-requests) holds the rules: no commit on main, one coherent unit per
+pull request, the form of a commit message, who merges, and small fixes found on the way. A unit may be large: a
+model's options, a feature with its page and docs, a set of fixes in one area. This skill holds the steps.
 
 ## 1. Start
 
 - Work in a worktree of its own, on a branch from `origin/main`:
   `git worktree add -b <branch> ../speech.cpp-wt/<name> origin/main`. Link the shared `models/` folder and, if the
   change runs dumps, `reference/<family>/out` and `.venv`; never commit the links.
-- Read the ADRs whose names cover the behaviour you change before changing it.
+- Read the records that cover the behaviour you change, as AGENTS.md's [Decisions](../../AGENTS.md#decisions) says.
 
 ## 2. Check and commit
 
-- Build and run the checks the change touches; AGENTS.md's Workflow names them (stage checks through `checks/run.py`,
-  `speech-api-check`, the smoke scripts with a model of each family). A defect fix comes with a check that fails before
-  it.
-- A defect or a small fix found on the way goes into this pull request when it touches the same place, or into a small
-  pull request of its own; it is not left for later.
+- Build and run the checks the change touches: a family's stage checks with
+  `python3 checks/run.py <family> --devices cpu,gpu`, and the ones the table below names. CI builds the checks but
+  cannot run them, since they need weights and dumps outside the repository. A defect fix comes with a check that fails
+  before it.
+
+| A change to | Also runs (`checks/api/` and `checks/smoke/`) | With |
+|---|---|---|
+| the C API or the worker | `speech-api-check` and `worker_smoke.py` | each synthesis family |
+| | `speech-api-check transcribe` and `worker_recognition_smoke.py` | each recognition family |
+| | `speech-api-check detect` | Silero VAD |
+| | `speech-api-check dialogue` and `worker_dialogue_smoke.py` | Haru |
+| | `speech-api-check enhance` and `worker_enhancement_smoke.py` | RE-USE |
+| | `speech-api-check diarize` | Nemotron 3 Diarization |
+| the server | `server_smoke.py`, `server_realtime_smoke.py`, `server_diarization_smoke.py`, `server_enhancement_smoke.py`, `server_dialogue_smoke.py` and `server_page_smoke.py` | |
+| | `server_openai_smoke.py` | a recognition model, Silero VAD and Nemotron 3 Diarization |
+| the page | `server_page_browser_smoke.mjs` | `--dialogue` and Haru for the talk panel |
+| the command line or the parser | `speech_cli_smoke.py` | a model of each family |
+| `tools/catalog/` | `models_smoke.py` | |
+| `wasm/`, the library's code that a WebAssembly build compiles differently, or the table of families | `wasm_browser_smoke.mjs` | Silero VAD, on the module without threads, and with `--threads 4` on the module with them |
 - A rebase onto `origin/main` that changes no file a check reads does not call for running that check again; a long
   check runs again only when what it reads moved.
-- Commit as each part works. The message is one English sentence in the imperative without a prefix, then what
-  changed and why, then the checks run and what they gave ("Checked: …"), as earlier commits write them.
+- Commit as each part works. After the one-sentence title, the body says what changed and why, then the checks run
+  and what they gave ("Checked: …"), as earlier commits write them.
 - A decision the code cannot show gets a record in `docs/adr/` in the same pull request (adr skill).
 
 ## 3. Open the pull request
@@ -60,7 +75,7 @@ the pull request.
 `git worktree remove --force <path>`, `git branch -D <branch>`, and confirm with `git worktree list`. Remove temporary
 branches pushed for CI runs (`git push origin --delete <branch>`).
 
-## Stacked pull requests
+## 7. Stacked pull requests
 
 - A pull request may build on another's branch when it needs that change: open it with `--base <that branch>` and say
   in its body which pull request it builds on.
@@ -75,7 +90,7 @@ branches pushed for CI runs (`git push origin --delete <branch>`).
   `--force-with-lease`. Whenever a branch is rebased, rebase every branch stacked on it the same way, onto its new tip
   from the base noted for it, so that no merged commit is replayed.
 
-## A subagent's branch
+## 8. A subagent's branch
 
 A subagent commits on its own branch and never pushes or merges; the coordinator pushes. Read its report, then its diff
 yourself (`git diff origin/main...<branch>`), and check that the diff is what the report says before you push it. Send

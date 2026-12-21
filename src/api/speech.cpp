@@ -12,10 +12,12 @@
 
 #include "api.h"
 #include "backend.h"
+#include "cohere-transcribe/layout.h"
 #include "drama3/layout.h"
 #include "error.h"
 #include "fastconformer/layout.h"
 #include "haru/layout.h"
+#include "kanaria/layout.h"
 #include "irodori-tts/layout.h"
 #include "log.h"
 #include "quantize.h"
@@ -36,20 +38,49 @@ namespace {
 /**
  * The families speech.cpp runs: the task of each, the layout its reader takes, which names its general.architecture,
  * its table of options with what else its information says, its engine, and how it makes a voice file where it takes
- * them. Adding a family is adding its line.
+ * them. Adding a family is adding its line. A build holds the line of each family it takes, which CMake marks with
+ * SPEECH_FAMILY_<FAMILY>: every family, but in WebAssembly those it is configured with.
  */
 const Family families[] = {
+#ifdef SPEECH_FAMILY_QWEN3_TTS
     {SPEECH_TASK_SYNTHESIS, qwen3_tts_layout, describe_qwen3_tts, load_qwen3_tts, nullptr},
+#endif
+#ifdef SPEECH_FAMILY_IRODORI_TTS
     {SPEECH_TASK_SYNTHESIS, irodori::model_layout, describe_irodori_tts, load_irodori_tts, make_irodori_tts_voice},
+#endif
+#ifdef SPEECH_FAMILY_DRAMA3
     {SPEECH_TASK_SYNTHESIS, drama3::model_layout, describe_drama3, load_drama3, make_drama3_voice},
-    {SPEECH_TASK_RECOGNITION, fastconformer::layout, describe_fastconformer, load_fastconformer, nullptr},
+#endif
+#ifdef SPEECH_FAMILY_FASTCONFORMER
+    {SPEECH_TASK_RECOGNITION, fastconformer::layout, describe_fastconformer, load_fastconformer, make_fastconformer_voice},
+#endif
+#ifdef SPEECH_FAMILY_KANARIA
+    {SPEECH_TASK_RECOGNITION, kanaria::layout, describe_kanaria, load_kanaria, nullptr},
+#endif
+#ifdef SPEECH_FAMILY_QWEN3_ASR
     {SPEECH_TASK_RECOGNITION, qwen3_asr::layout, describe_qwen3_asr, load_qwen3_asr, nullptr},
+#endif
+#ifdef SPEECH_FAMILY_COHERE_TRANSCRIBE
+    {SPEECH_TASK_RECOGNITION, cohere_transcribe::layout, describe_cohere_transcribe, load_cohere_transcribe, nullptr},
+#endif
+#ifdef SPEECH_FAMILY_NEMOTRON_TRANSCRIBE
     {SPEECH_TASK_RECOGNITION, nemotron_transcribe::layout, describe_nemotron_transcribe, load_nemotron_transcribe, nullptr},
+#endif
+#ifdef SPEECH_FAMILY_SILERO_VAD
     {SPEECH_TASK_DETECTION, silero_vad::layout, describe_silero_vad, load_silero_vad, nullptr},
+#endif
+#ifdef SPEECH_FAMILY_SORTFORMER
     {SPEECH_TASK_DIARIZATION, sortformer::layout, describe_sortformer, load_sortformer, nullptr},
+#endif
+#ifdef SPEECH_FAMILY_FASTDIAR
     {SPEECH_TASK_DIARIZATION, fastdiar::layout, describe_fastdiar, load_fastdiar, nullptr},
+#endif
+#ifdef SPEECH_FAMILY_SEMAMBA
     {SPEECH_TASK_ENHANCEMENT, semamba::layout, describe_semamba, load_semamba, nullptr},
+#endif
+#ifdef SPEECH_FAMILY_HARU
     {SPEECH_TASK_DIALOGUE, haru::model_layout, describe_haru, load_haru, make_haru_voice},
+#endif
 };
 
 thread_local std::string last_error;
@@ -60,6 +91,7 @@ speech_status status_of(Fault fault) {
     switch (fault) {
         case Fault::InvalidArgument: return SPEECH_ERROR_INVALID_ARGUMENT;
         case Fault::OutOfRange: return SPEECH_ERROR_OUT_OF_RANGE;
+        case Fault::Unsupported: return SPEECH_ERROR_UNSUPPORTED;
         case Fault::File: return SPEECH_ERROR_MODEL_FILE;
         case Fault::Device: return SPEECH_ERROR_DEVICE;
         case Fault::OutOfMemory: return SPEECH_ERROR_OUT_OF_MEMORY;
@@ -144,6 +176,17 @@ const OptionName vocabulary[] = {
     {"guidance_scale", SPEECH_TYPE_FLOAT},
     {"eop_bias", SPEECH_TYPE_FLOAT},
     {"speak_first", SPEECH_TYPE_BOOL},
+    {"chunk_size_ms", SPEECH_TYPE_INT},
+    {"transcript_mode", SPEECH_TYPE_STRING},
+    {"voice_caption", SPEECH_TYPE_STRING},
+    {"cfg_scale_voice_caption", SPEECH_TYPE_FLOAT},
+    {"cfg_min_t_voice_caption", SPEECH_TYPE_FLOAT},
+    {"cfg_min_t_instructions", SPEECH_TYPE_FLOAT},
+    {"cfg_scale_tag", SPEECH_TYPE_FLOAT},
+    {"cfg_min_t_tag", SPEECH_TYPE_FLOAT},
+    {"original_text", SPEECH_TYPE_STRING},
+    {"codec_decoder", SPEECH_TYPE_STRING},
+    {"right_context_ms", SPEECH_TYPE_INT},
 };
 constexpr size_t kOptions = sizeof vocabulary / sizeof vocabulary[0];
 
@@ -178,12 +221,16 @@ ggml_backend_dev_t device_at(size_t index) {
 
 }  // namespace
 
-speech_stop Engine::speak(const std::string &, const RequestValues &, Run &) {
+speech_stop Engine::speak(const std::string &, const std::vector<float> &, const RequestValues &, Run &) {
     throw std::logic_error("the family's engine does not speak, though the table of families says it does");
 }
 
 Recognized Engine::transcribe(const std::vector<float> &, const RequestValues &, Run &) {
     throw std::logic_error("the family's engine does not recognize speech, though the table of families says it does");
+}
+
+std::unique_ptr<TranscriptionStream> Engine::start_transcription(const RequestValues &) {
+    throw std::logic_error("the family's engine takes no audio a piece at a time, though its model takes chunk_size_ms");
 }
 
 std::vector<TimedText> Engine::detect(const std::vector<float> &, const RequestValues &, Run &) {
@@ -255,7 +302,7 @@ const Family & family_of(const std::string & path) {
     }
     std::string known;
     for (const Family & f : families) known += (known.empty() ? "" : ", ") + std::string(f.layout.architecture);
-    throw Error(Fault::File, path + " is a model of " + architecture + ", which speech.cpp does not run; it runs " + known);
+    throw Error(Fault::File, path + " is a model of " + architecture + ", which this build of speech.cpp does not run; it runs " + known);
 }
 
 const OptionSpec * FileInfo::spec(speech_option option) const {
@@ -304,9 +351,9 @@ std::shared_ptr<const FileInfo> read_file_info(const std::string & path) {
             throw std::logic_error(std::string("the options of ") + family.layout.architecture + " are not in the order of the vocabulary");
         }
     }
-    if (info->described.voice_codec.empty() != !family.make_voice || (info->described.voice_recordings && !family.make_voice)) {
+    if ((info->voice_files() && !family.make_voice) || (info->described.voice_recordings && !info->voice_files())) {
         throw std::logic_error(std::string("the family ") + family.layout.architecture +
-                               " names a voice codec or takes recordings without making voice files, or makes them without a codec");
+                               " names a voice codec without making voice files, or takes recordings without a codec");
     }
     info->file_bytes = m.file_bytes();
     info->weight_bytes = m.weight_bytes();
@@ -460,6 +507,12 @@ speech_status speech_load_params_set_threads(speech_load_params * params, int th
         if (threads < 1) {
             throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the threads are " + std::to_string(threads) + "; give 1 or more", "threads");
         }
+        if (threads > max_threads()) {
+            const std::string most = std::to_string(max_threads());
+            throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the threads are " + std::to_string(threads) + ", and this build of speech.cpp computes with " +
+                                                              (max_threads() == 1 ? "one thread alone; give 1" : "at most " + most + "; give 1 to " + most),
+                           "threads");
+        }
         params->threads = threads;
         return SPEECH_OK;
     });
@@ -526,10 +579,11 @@ speech_status speech_voice_add(speech_model * model, const char * name, const ch
         require(name, "name", "name");
         require(path, "path", "path");
         const FileInfo & file = *model->file;
-        if (!file.family->make_voice) {
+        if (!file.voice_files()) {
             throw ApiError(SPEECH_ERROR_UNSUPPORTED, file.identity.name + " takes no voices made from recordings; " +
-                                                         (file.family->task == SPEECH_TASK_SYNTHESIS ? std::string("it speaks with its own voices")
-                                                                                                     : "it is a model of speech " + std::string(task_name(file.family->task))));
+                                                         (file.family->make_voice ? std::string("it lacks what a voice needs, which other models of its family have")
+                                                          : file.family->task == SPEECH_TASK_SYNTHESIS ? std::string("it speaks with its own voices")
+                                                                                                        : "it is a model of speech " + std::string(task_name(file.family->task))));
         }
         if (!*name) throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the voice's name is empty; give the voice a name", "name");
         std::lock_guard<std::mutex> lock(model->busy);

@@ -3,13 +3,15 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "backend.h"
+#include "ctc.h"
 #include "decoder.h"
 #include "detokenizer.h"
 #include "encoder.h"
 #include "nemo-frontend.h"
-#include "ggml-cpu.h"
 #include "model-file.h"
 #include "times.h"
 #include "transducer.h"
@@ -17,21 +19,34 @@
 
 namespace fastconformer {
 
+/**
+ * `samples` with `edge` zero samples on either side, as ReazonSpeech's package pads the audio of reazonspeech-nemo-v2
+ * before NeMo's transcribe() hears it (pad_audio() in pkg/nemo-asr/src/audio.py); no audio stays none.
+ */
+std::vector<float> with_edge_silence(const std::vector<float> & samples, size_t edge);
+
 /** What recognize() found: the decoding's tokens and their text. */
 struct Transcript {
     Decoding decoding;
     std::string text;
 };
 
+/** How a request has a streaming model encode: its chunk in encoder frames and the index of its language prompt. */
+struct Streaming {
+    int chunk_frames = 0;
+    int prompt = 0;
+};
+
 /**
- * Where a decoding computes: on the CPU, from a copy of the tensors it reads there, or on the device the model is on.
- * Each step of a decoding is a small graph whose round trip to a GPU costs more than computing it on the CPU.
+ * Where a transducer's decoding computes: on the CPU, from a copy of the tensors it reads there, or on the device the
+ * model is on. Each step of a decoding is a small graph whose round trip to a GPU costs more than computing it on the
+ * CPU. A CTC decoding computes on the host from the encoder's graph's logits wherever it is told to.
  */
 enum class DecodeOn { Cpu, Device };
 
 /**
- * A FastConformer checkpoint with a TDT or an RNN-T decoder, from audio to text on one backend, and, for a model on
- * another device than the CPU, the tensors its decodings read on the CPU too.
+ * A FastConformer checkpoint with a TDT, an RNN-T or a CTC decoder, from audio to text on one backend, and, for a
+ * transducer on another device than the CPU, the tensors its decodings read on the CPU too.
  */
 class Recognizer {
 public:
@@ -47,25 +62,127 @@ public:
     /** The names of the model's decodings, the default first (fastconformer::decodings()). */
     const std::vector<std::string> & decodings() const { return decoding_names_; }
 
-    /** The text of mono samples at sample_rate(), decoded with the decoding of decodings() named `name` where `on` says. */
-    Transcript recognize(const std::vector<float> & samples, const std::string & name, DecodeOn on = DecodeOn::Cpu);
+    /** The transcript modes of the model, the default first, or none (fastconformer.decoder.modes). */
+    const std::vector<std::string> & modes() const { return modes_; }
+
+    /** The index in modes() of the transcript mode `name`, which the model has. */
+    int mode(const std::string & name) const;
+
+    /**
+     * The text of mono samples at sample_rate(), decoded with the decoding of decodings() named `name` where `on` says,
+     * in the transcript mode of modes() at index `mode`, following the speaker of `voiceprint` where one is given.
+     */
+    Transcript recognize(const std::vector<float> & samples, const std::string & name, DecodeOn on = DecodeOn::Cpu, int mode = 0,
+                         const std::vector<float> & voiceprint = {});
     /** The same with the default decoding. */
     Transcript recognize(const std::vector<float> & samples) { return recognize(samples, decodings().front()); }
 
-    /** The encoder's output for `features` ([frames, mels] row-major) projected for the joint, [T, hidden] row-major. */
-    std::vector<float> encode(const std::vector<float> & features, int64_t frames);
+    /**
+     * The encoder's output [d_model, T] as the decoding takes it: projected for a transducer's joint, [hidden, T], or a
+     * CTC model's logits, [outputs, T].
+     */
+    ggml_tensor * project(ggml_context * ctx, ggml_tensor * encoded) const;
+
+    /**
+     * The encoder's output for `features` ([frames, mels] row-major) through project(), [T, width] row-major, following
+     * the speaker of `voiceprint` in focus mode where one is given (Encoder::build()).
+     */
+    std::vector<float> encode(const std::vector<float> & features, int64_t frames, const std::vector<float> & voiceprint = {});
+
+    /** Computes `g` on the model's backend and reads `out`, [T, width] row-major, into `rows`. */
+    void compute(Graph & g, ggml_tensor * out, std::vector<float> & rows);
+
+    /** Whether the model was trained to stream as well, by Haas-ASR's buffered steps (fastconformer.unified.chunks). */
+    bool buffered() const { return !model_.i32_array("fastconformer.unified.chunks").empty(); }
+
+    /** Whether the model streams chunk by chunk (Encoder::streaming()), and takes a chunk and a language prompt. */
+    bool streaming() const { return encoder_.streaming(); }
+
+    /**
+     * The samples the model hears of `samples`: a streaming model's with zero samples after them up to a whole number of
+     * encoder frames, so that their features with the frame features() adds are one frame more than a multiple of the
+     * subsampling factor and the stream, which stops before a last piece shorter than the factor, hears every frame;
+     * another model's with_edge_silence() of them, edge_samples() on either side.
+     */
+    std::vector<float> heard(const std::vector<float> & samples) const;
+
+    /**
+     * The features the encoder takes for `samples`, [frames, mels] row-major, and their frames: the frontend's of
+     * heard(samples), and for a streaming model one frame more of zeros. NeMo's preprocessor computes one frame of the
+     * STFT past the audio's length and sets it to its pad value, 0 (FilterbankFeatures.forward() in
+     * nemo/collections/asr/parts/preprocessing/features.py), which the transcription of a whole utterance leaves aside
+     * by its length and the streaming buffer keeps as a frame of the audio: the model hears it, and writes the last mark
+     * of a sentence on it.
+     */
+    std::vector<float> features(const std::vector<float> & samples, int64_t & frames) const;
+
+    /** The zero samples heard() adds on either side of the audio of a model that does not stream. */
+    size_t edge_samples() const { return edge_; }
+
+    /** A streaming model's settings for a request that sets none: the file's default chunk and prompt. */
+    Streaming default_streaming() const;
+
+    /**
+     * The index of the prompt a request's language takes, a BCP 47 tag of one of the model's languages or "auto": the
+     * locale of fastconformer.prompt.locales the tag names, or, for a language alone or a region the model has no
+     * prompt for, the first locale of the language; and for "auto" fastconformer.prompt.default.
+     */
+    int prompt(const std::string & language) const;
+
+    /** The milliseconds of audio an encoder frame covers. */
+    int frame_ms() const;
+
+    /**
+     * The text of a decoding, without the language tags a prompted model writes, removed with the whitespace before
+     * them and the text's own around it as strip_lang_tags removes them; another model's as the detokenizer writes it.
+     */
+    std::string text(const Decoding & decoding) const;
+
+    /**
+     * The part of text(decoding) that no token decoded after it changes, so that it is a prefix of text() of any
+     * decoding that continues this one: the detokenizer's settled text (Detokenizer::settled_text()), and, for a
+     * prompted model, without the end that may yet begin a language tag, which text() removes with the whitespace before
+     * it.
+     */
+    std::string settled_text(const Decoding & decoding) const;
+
+    /** A decoding without its language tags, whose tokens are those of text(). */
+    Decoding without_tags(const Decoding & decoding) const;
+
+    /**
+     * The text of each token of without_tags(decoding), which together make text(decoding): each token's own text,
+     * less the whitespace before a language tag and around the whole that text() removes.
+     */
+    std::vector<std::string> token_texts(const Decoding & decoding) const;
+
+    /**
+     * The language the last language tag of a decoding names, as a tag of the file's languages, or none where the
+     * decoding has no tag or the tag's language is not one of them, which the log names.
+     */
+    std::vector<std::string> languages(const Decoding & decoding) const;
 
     /**
      * The tokens of encode()'s output with the frames they were emitted on, by the decoding of decodings() named
-     * `name`, computed where `on` says, telling `progress` how far it has come.
+     * `name` in the transcript mode of modes() at index `mode`, computed where `on` says, telling `progress` how far it
+     * has come.
      */
     Decoding decoding(const std::vector<float> & projected, const std::string & name, DecodeOn on = DecodeOn::Cpu,
-                      const DecodingProgress & progress = {});
+                      const DecodingProgress & progress = {}, int mode = 0);
     /** The same with `boost`'s words boosted, by a decoding that boosts them (TdtDecoder). */
     Decoding decoding(const std::vector<float> & projected, const std::string & name, DecodeOn on, const DecodingProgress & progress,
-                      const Boost & boost);
+                      const Boost & boost, int mode = 0);
     /** The same with the default decoding. */
     Decoding decoding(const std::vector<float> & projected) { return decoding(projected, decodings().front()); }
+
+    /**
+     * A decoding of the frames of encode()'s output that come a piece at a time, by the decoding of decodings() named
+     * `name` in the transcript mode of modes() at index `mode`, computed where `on` says, with `boost`'s words boosted
+     * where it is not null.
+     */
+    std::unique_ptr<DecodingStream> start_decoding(const std::string & name, DecodeOn on, int mode = 0, const Boost * boost = nullptr);
+
+    /** The joint of a transducer's decoding where `on` says, and the backend it computes on there. */
+    std::pair<const Joint *, ggml_backend_t> joint(DecodeOn on);
 
     /** The token ids of encode()'s output, by the default decoding. */
     std::vector<int32_t> decode(const std::vector<float> & projected) { return decoding(projected).ids; }
@@ -79,7 +196,14 @@ public:
     double seconds(int64_t frame) const;
 
     /**
-     * The segments of a decoding at the frames its tokens were emitted on, cut where the file's
+     * The time in seconds of encoder frame `frame` in the `samples` samples heard() was given: seconds(frame) less the
+     * silence heard() adds before them, held within the audio.
+     */
+    double audio_seconds(int64_t frame, size_t samples) const;
+
+    /**
+     * The segments of a decoding with its language tags, as without_tags() and token_texts() give its tokens, at the
+     * frames they were emitted on, cut where the file's
      * fastconformer.segment.separators end a word and wherever its fastconformer.segment.breaks stand.
      */
     std::vector<Segment> segments(const Decoding & decoding) const;
@@ -88,11 +212,15 @@ public:
     const ModelFile & model() const { return model_; }
     const NemoFrontend & frontend() const { return frontend_; }
     const Encoder & encoder() const { return encoder_; }
-    /** The prediction network and the joint on the model's device. */
-    const PredictionNetwork & prediction() const { return device_.prediction; }
-    const Joint & joint() const { return device_.joint; }
-    /** The decoding of decodings() named `name` on the model's device. */
-    const Decoder & decoder(const std::string & name) const { return device_.decoder(name); }
+    /** Whether the model decodes with a transducer (fastconformer::transducer()). */
+    bool transducer() const { return device_ != nullptr; }
+    /** A transducer's prediction network in the transcript mode of modes() at index `mode`, and its joint, on the model's device. */
+    const PredictionNetwork & prediction(int mode = 0) const;
+    const Joint & joint() const;
+    /** A CTC model's head. */
+    const CtcHead & ctc() const;
+    /** The decoding of decodings() named `name` in the transcript mode `mode` on the model's device. */
+    const Decoder & decoder(const std::string & name, int mode = 0) const;
     const Detokenizer & detokenizer() const { return detokenizer_; }
     /** Whether the model is on the CPU, where DecodeOn::Device decodes too. */
     bool on_cpu() const { return on_cpu_; }
@@ -100,17 +228,21 @@ public:
     const WordsModel * words() const { return words_.get(); }
 
 private:
-    /** The prediction network, the joint and the decoders of decodings() over the tensors of one model file. */
+    /**
+     * The prediction network in each transcript mode, the joint and the decoders of decodings() in each mode over the
+     * tensors of one model file.
+     */
     struct Transducer {
         Transducer(const ModelFile & m, const std::vector<std::string> & names);
         Transducer(const Transducer &) = delete;
         Transducer & operator=(const Transducer &) = delete;
-        const Decoder & decoder(const std::string & name) const;
+        const Decoder & decoder(const std::string & name, int mode) const;
 
-        PredictionNetwork prediction;
+        /** The network in each mode of fastconformer.decoder.modes, or in the one mode of a model without modes. */
+        std::vector<std::unique_ptr<PredictionNetwork>> predictions;
         Joint joint;
         const std::vector<std::string> & names;
-        /** The decoders of `names`, in their order. */
+        /** The decoders of `names` in their order, for each mode in turn. */
         std::vector<std::unique_ptr<Decoder>> decoders;
     };
 
@@ -130,7 +262,7 @@ private:
     struct OnCpu {
         OnCpu(const ModelFile & device, int threads, const std::vector<std::string> & names);
 
-        std::unique_ptr<ggml_threadpool, decltype(&ggml_threadpool_free)> pool;
+        CpuThreadpool pool;
         std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend;
         ModelFile model;
         Transducer transducer;
@@ -144,9 +276,14 @@ private:
     int threads_;
     ModelFile model_;
     NemoFrontend frontend_;
+    size_t edge_;
     Encoder encoder_;
     std::vector<std::string> decoding_names_;
-    Transducer device_;
+    std::vector<std::string> modes_;
+    /** A transducer's decoding on the model's device, or none for a CTC model, which has ctc_ and ctc_greedy_. */
+    std::unique_ptr<Transducer> device_;
+    std::unique_ptr<CtcHead> ctc_;
+    std::unique_ptr<CtcGreedyDecoder> ctc_greedy_;
     /**
      * None for a model on the CPU, whose decodings compute on its own tensors, and for a model on another device until
      * a decoding first computes on the CPU: the copy takes the host's memory, 35 MB for parakeet-tdt-0.6b-v3's F16
@@ -156,6 +293,11 @@ private:
     Detokenizer detokenizer_;
     std::unique_ptr<WordsModel> words_;
     std::vector<std::string> separators_, breaks_;
+    /** text() of the detokenizer's text of a prompted model, without its language tags. */
+    std::string untagged(const std::string & text) const;
+
+    /** The pieces that are language tags. */
+    std::vector<int32_t> tags_;
     ggml_gallocr_t allocr_;
 };
 

@@ -192,15 +192,15 @@ private:
 
 /**
  * Runs the work of a request and spends the request, unless the family's checks of the whole request refused it
- * before the work passed anything to the caller: a length that the options give together, or a text too long. Such a
- * request is left as it was, to be fixed and run again.
+ * before the work passed anything to the caller: a length that the options give together, a text too long, or options
+ * the model does not take together. Such a request is left as it was, to be fixed and run again.
  */
 template <typename Body>
 void spend(speech_request & request, const RequestRun & run, Body && body) {
     try {
         body();
     } catch (const Error & e) {
-        const bool refused = e.fault() == Fault::InvalidArgument || e.fault() == Fault::OutOfRange;
+        const bool refused = e.fault() == Fault::InvalidArgument || e.fault() == Fault::OutOfRange || e.fault() == Fault::Unsupported;
         request.ran = !refused || run.passed();
         throw;
     } catch (...) {
@@ -225,7 +225,22 @@ RequestValues take(speech_request * request, speech_task task) {
     if (task != SPEECH_TASK_SYNTHESIS && request->audio.empty()) {
         throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the request has no audio; set it with speech_request_set_audio()", "audio");
     }
-    return run_values(*request);
+    RequestValues values = run_values(*request);
+    if (task == SPEECH_TASK_SYNTHESIS && values.has(SPEECH_OPT_ORIGINAL_TEXT)) {
+        // A continuation takes its audio and the text of it together.
+        const bool text = !values.string(SPEECH_OPT_ORIGINAL_TEXT).empty(), audio = !request->audio.empty();
+        if (text && !audio) {
+            throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT,
+                           "original_text is the text of the audio the speech continues; set that audio with speech_request_set_audio(), or leave "
+                           "original_text out",
+                           "audio");
+        }
+        if (audio && !text) {
+            throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the speech continues the request's audio; give its text as original_text",
+                           "original_text");
+        }
+    }
+    return values;
 }
 
 /**
@@ -268,6 +283,16 @@ speech_status timed_text(const speech_result * result, const std::vector<TimedTe
 }
 
 }  // namespace
+
+void put_recognized(speech_result & result, Recognized found) {
+    result.text = std::move(found.text);
+    result.segments = std::move(found.segments);
+    result.tokens = std::move(found.tokens);
+    result.stop = found.stop;
+    result.languages = std::move(found.languages);
+    result.speakers = std::move(found.speakers);
+    result.untimed = std::move(found.untimed);
+}
 
 RequestValues run_values(const speech_request & request) {
     const FileInfo & file = *request.model->file;
@@ -326,8 +351,8 @@ speech_status speech_request_set_audio(speech_request * request, const float * s
     return guarded([&] {
         require(request, "request");
         const FileInfo & file = *request->model->file;
-        if (file.family->task == SPEECH_TASK_SYNTHESIS) {
-            throw ApiError(SPEECH_ERROR_UNSUPPORTED, file.identity.name + " speaks text and takes no audio; give it a text", "audio");
+        if (file.family->task == SPEECH_TASK_SYNTHESIS && !file.spec(SPEECH_OPT_ORIGINAL_TEXT)) {
+            throw ApiError(SPEECH_ERROR_UNSUPPORTED, file.identity.name + " speaks text and continues no audio; give it a text alone", "audio");
         }
         if (n_samples == 0) throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the audio has no samples; give at least one", "audio");
         require(samples, "samples", "audio");
@@ -387,7 +412,10 @@ speech_status speech_synthesize(speech_request * request, speech_audio_callback 
         RequestRun run(*request, on_audio, user_data);
         std::lock_guard<std::mutex> lock(request->model->busy);
         spend(*request, run, [&] {
-            if (!run.stopped()) result->stop = request->model->engine->speak(*request->text, values, run);
+            if (run.stopped()) return;
+            const std::vector<float> preceding =
+                request->audio.empty() ? std::vector<float>() : Resampler(request->sample_rate, request->model->file->sample_rate)(request->audio);
+            result->stop = request->model->engine->speak(*request->text, preceding, values, run);
         });
         if (run.stopped()) result->stop = SPEECH_STOP_CANCELLED;
         result->samples = run.samples();
@@ -401,14 +429,7 @@ speech_status speech_transcribe(speech_request * request) {
     return guarded([&] {
         return hear(request, SPEECH_TASK_RECOGNITION, [&](const std::vector<float> & samples, const RequestValues & values, Run & run, speech_result & result) {
             Recognized found = request->model->engine->transcribe(samples, values, run);
-            if (run.stopped()) return;
-            result.text = std::move(found.text);
-            result.segments = std::move(found.segments);
-            result.tokens = std::move(found.tokens);
-            result.stop = found.stop;
-            result.languages = std::move(found.languages);
-            result.speakers = std::move(found.speakers);
-            result.untimed = std::move(found.untimed);
+            if (!run.stopped()) put_recognized(result, std::move(found));
         });
     });
 }

@@ -24,12 +24,19 @@ records:
 
 - time to first partial: from the start of speech to the first delta that arrives before the utterance is committed,
   for the utterances that get one;
+- delta lag: how far the deltas that arrive before the commit trail the speech. For each such delta, the characters
+  the deltas give so far, as a share of the completed transcript's, are taken to have been said at the same share of
+  the utterance's speech, as if the speech said the text at an even pace, and the lag is from that moment to the delta;
+  each utterance gives the median of its deltas. The deltas' own length counts, not what they share with the completed
+  transcript, which a recognition of the whole utterance may write otherwise from an early word on;
 - finalization latency: from the end of speech to the completed transcript;
 - speech started and committed, from the start and from the end of speech;
 - whether it is cut: an utterance the detection cuts out of speech longer than its longest region (10 s) begins or ends
   inside the speech, at the cut, and is committed only once the stretch reaches that length, so its parts wait;
-- whether the completed transcript is the text of the same samples, the region the server's detection cut found by
-  `speech vad` with server_vad's options, sent afterwards to /v1/audio/transcriptions of the same server.
+- whether the completed transcript is the text of the same samples, the region the server's detection cut, sent
+  afterwards to /v1/audio/transcriptions of the same server: the region whose bounds are the item's among those of
+  `speech vad` with server_vad's options, padded either way a build may pad them, by Silero VAD's rule or by
+  transcription by regions' own (checks/smoke/region_cut.py).
 
 With --diarize, each server also holds the diarization model MODEL and each session asks for diarization with its
 defaults (session.audio.input.diarization {}), so that the server holds each completed transcript until the diarization
@@ -79,6 +86,7 @@ import numpy
 import soxr
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "checks", "smoke"))
+import region_cut  # noqa: E402
 from server_client import Server, WebSocket  # noqa: E402
 
 RATE = 24000
@@ -340,13 +348,20 @@ def utterances(events, started, reference, cut):
         begin = first["speech_started"][1]["audio_start_ms"] / 1000 if "speech_started" in first else 0.0
         end = first["speech_stopped"][1]["audio_end_ms"] / 1000 if "speech_stopped" in first else first["committed"][0]
         at = {kind: first[kind][0] for kind in ("speech_started", "speech_stopped", "committed", "completed", "failed") if kind in first}
-        partial = [t for t, e in mine if e["type"].endswith(".delta") and t < at["committed"]]
+        partial = [(t, e["delta"]) for t, e in mine if e["type"].endswith(".delta") and t < at["committed"]]
         if partial:
-            at["first_partial"] = partial[0]
+            at["first_partial"] = partial[0][0]
         done = first.get("completed") or first.get("failed")
-        region = [r for r in cut if milliseconds(r[0]) == first["speech_started"][1]["audio_start_ms"]] if "speech_started" in first else []
+        # Each delta before the commit, with the text the deltas give up to it.
+        partials, said = [], ""
+        for t, delta in partial:
+            said += delta
+            partials.append((t, said))
+        region = [r for r in cut if milliseconds(r[0]) == first["speech_started"][1]["audio_start_ms"] and
+                  ("speech_stopped" not in first or milliseconds(r[1]) == first["speech_stopped"][1]["audio_end_ms"])] if "speech_started" in first else []
         rows.append({"item": item, "start": begin, "end": end, "heard": [r for r in reference if r[1] > begin and r[0] < end], "at": at,
-                     "failed": "failed" in first, "text": done[1].get("transcript") if done else None, "region": region[0] if region else None})
+                     "failed": "failed" in first, "text": done[1].get("transcript") if done else None, "region": region[0] if region else None,
+                     "partials": partials})
     return rows
 
 
@@ -361,8 +376,13 @@ def latencies(row):
     speech_start, speech_end = max(heard[0][0], row["start"]), min(heard[-1][1], row["end"])
     times = {"time to first partial": ("first_partial", speech_start), "finalization latency": ("completed", speech_end),
              "speech started": ("speech_started", speech_start), "committed": ("committed", speech_end)}
+    lags = []
+    text = row["text"] or ""
+    for t, said in row.get("partials", []):
+        if text:
+            lags.append(t - (speech_start + min(1.0, len(said) / len(text)) * (speech_end - speech_start)))
     return {name: at[kind] - since if kind in at else None for name, (kind, since) in times.items()} | {
-        "cut": heard[0][0] < row["start"] or heard[-1][1] > row["end"]}
+        "delta lag": float(numpy.median(lags)) if lags else None, "cut": heard[0][0] < row["start"] or heard[-1][1] > row["end"]}
 
 
 def peak_memory(process):
@@ -430,15 +450,17 @@ def run(work, label, speech, model, vad, diarizer, serve, names, chunk_ms, round
             meta = json.load(f)
         path = os.path.join(work, "sessions", name + ".wav")
         cut_path = os.path.join(work, "cuts", label, name + ".json")
+        with open(path, "rb") as f:
+            pcm = f.read()[44:]
         if not os.path.exists(cut_path):
             os.makedirs(os.path.dirname(cut_path), exist_ok=True)
             cut = regions(speech, vad, [path], *SERVER_VAD)[0]
+            speech_only = regions(speech, vad, [path], *region_cut.detection_flags(0.5, 300, 500, 10))[0]
+            cut += [r for r in region_cut.padded(speech_only, 300, 500, len(pcm) / 2 / RATE) if r not in cut]
             with open(cut_path, "w") as f:
                 json.dump(cut, f)
         with open(cut_path) as f:
             cut = json.load(f)
-        with open(path, "rb") as f:
-            pcm = f.read()[44:]
         language = meta["language"] if takes_language else None
         session = Session(server.port, info["name"], language, diarizer is not None)
         started = session.stream(pcm, RATE * chunk_ms // 1000)
@@ -489,10 +511,10 @@ def report(work):
         if r["kind"] == "utterance":
             groups.setdefault((r["model"], r["language"], r["build"], r.get("diarizer") or "-"), []).append(r)
     print("\nTimes in seconds, p50/p90/p99 (count); time to first partial and speech started from the start of speech, "
-          "finalization latency and committed from its end. Cut: the utterances the detection cut out of speech longer than "
-          "its longest region, which wait for the cut; each model, language and build has a line for every utterance and "
-          "one for those not cut.")
-    names = ("time to first partial", "finalization latency", "speech started", "committed")
+          "finalization latency and committed from its end, delta lag behind the speech its deltas give. Cut: the utterances "
+          "the detection cut out of speech longer than its longest region, which wait for the cut; each model, language and "
+          "build has a line for every utterance and one for those not cut.")
+    names = ("time to first partial", "delta lag", "finalization latency", "speech started", "committed")
     head = ["model", "lang", "build", "diarizer", "chunk ms", "utterances", *names, "matches offline", "peak memory MiB"]
     table = [head]
     for (model, language, build, diarizer), mine in sorted(groups.items()):
